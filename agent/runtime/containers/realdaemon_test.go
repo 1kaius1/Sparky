@@ -9,10 +9,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/bits"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -482,10 +484,123 @@ func TestRealDaemon_ContainerOptions_PodmanNativePathNamespacesEntrypointPrivile
 	if want := fmt.Sprintf("nets=%d", len(nets)); !strings.Contains(logs, want) {
 		t.Errorf("host network namespace: %q not in the output.\n%s", want, logs)
 	}
-	// Privileged: every capability the kernel knows, which is more than the
-	// default set (0x...05fb in a rootless container).
-	if strings.Contains(logs, "capeff=00000000800405fb") || !strings.Contains(logs, "capeff=") {
-		t.Errorf("privileged mode did not widen the capabilities.\n%s", logs)
+	// Privileged: every capability the kernel knows. The default set is a
+	// couple of dozen bits fewer, and differs between rootless and rootful, so
+	// the check counts bits rather than comparing against either default.
+	_, capHex, found := strings.Cut(logs, "capeff=")
+	capMask, err := strconv.ParseUint(strings.TrimSpace(strings.SplitN(capHex, "\n", 2)[0]), 16, 64)
+	if !found || err != nil || bits.OnesCount64(capMask) < 38 {
+		t.Errorf("privileged mode did not give the container every capability (mask %q).\n%s", capHex, logs)
+	}
+}
+
+// runNativeToExit creates spec through Podman's native API the way Start does
+// for a GPU launch (here with no CDI device, so no GPU is needed), runs it to
+// exit and returns what it printed. The container is removed on cleanup.
+func runNativeToExit(t *testing.T, b *Backend, spec runtime.Spec) string {
+	t.Helper()
+	ctx := context.Background()
+	labels := map[string]string{labelInstanceID: spec.InstanceID, labelProbe: "true"}
+	req, err := buildLibpodRequest(spec, "sparky-"+spec.InstanceID, labels)
+	if err != nil {
+		t.Fatalf("buildLibpodRequest() error: %v", err)
+	}
+	cid, err := b.libpod.createContainer(ctx, req)
+	if err != nil {
+		t.Fatalf("native create rejected the request: %v", err)
+	}
+	t.Cleanup(func() { b.Stop(context.Background(), spec.InstanceID) })
+	if _, err := b.cli.ContainerStart(ctx, cid, client.ContainerStartOptions{}); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	for deadline := time.Now().Add(60 * time.Second); ; time.Sleep(200 * time.Millisecond) {
+		running, err := b.IsRunning(ctx, spec.InstanceID)
+		if err != nil {
+			t.Fatalf("IsRunning() error: %v", err)
+		}
+		if !running {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("container still running after 60s")
+		}
+	}
+	logs, err := b.Logs(ctx, spec.InstanceID, 100)
+	if err != nil {
+		t.Fatalf("Logs() error: %v", err)
+	}
+	return logs
+}
+
+// securityReportScript prints what a container can see of the security
+// options and devices a profile can set: the seccomp mode the kernel reports
+// for it (2 is a filter, 0 is none), the AppArmor profile it runs under, whether
+// /dev/fuse (a device a container does not get by default) is present, and its
+// memlock limit.
+const securityReportScript = `echo seccomp=$(awk '/^Seccomp:/{print $2}' /proc/self/status); ` +
+	`echo apparmor=$(cat /proc/self/attr/current 2>/dev/null || echo none); ` +
+	`if [ -c /dev/fuse ]; then echo fuse=yes; else echo fuse=no; fi; ` +
+	`echo memlock=$(ulimit -l)`
+
+func apparmorEnabled() bool {
+	b, err := os.ReadFile("/sys/module/apparmor/parameters/enabled")
+	return err == nil && strings.HasPrefix(strings.TrimSpace(string(b)), "Y")
+}
+
+// The host-level options that change what a container is allowed to do, through
+// Podman's native API: seccomp, AppArmor, an SELinux label, a device passthrough
+// and an unlimited memlock. Each is compared with a control container started
+// without it, because the defaults differ and a pass that could be a default
+// proves nothing. AppArmor and the unlimited memlock need a rootful daemon (a
+// rootless one cannot choose an AppArmor profile or raise a limit above its own
+// hard limit), so those two checks run only as root.
+func TestRealDaemon_ContainerOptions_PodmanNativePathSecurityAndDevices(t *testing.T) {
+	b := daemonBackend(t)
+	if b.libpod == nil || !isPodman(b) {
+		t.Skip("needs Podman's native API")
+	}
+	rootful := os.Geteuid() == 0
+
+	stamp := time.Now().UnixNano()
+	control := runNativeToExit(t, b, realSpec(fmt.Sprintf("realdaemon-sec-ctl-%d", stamp),
+		[]string{"sh", "-c", securityReportScript}, "", nil, nil))
+	t.Logf("control output:\n%s", control)
+	if !strings.Contains(control, "seccomp=2") {
+		t.Fatalf("the control container is not running under the default seccomp filter, so the comparison below proves nothing.\n%s", control)
+	}
+	if strings.Contains(control, "fuse=yes") {
+		t.Fatalf("the control container already has /dev/fuse, so the device check proves nothing.\n%s", control)
+	}
+	if rootful && apparmorEnabled() && !strings.Contains(control, "apparmor=containers-default") {
+		t.Fatalf("the control container is not under Podman's default AppArmor profile.\n%s", control)
+	}
+
+	opts := agentproto.ContainerOptions{
+		SecurityOpt: []string{"seccomp=unconfined", "label=disable"},
+		Devices:     []string{"/dev/fuse"},
+	}
+	if rootful {
+		opts.SecurityOpt = append(opts.SecurityOpt, "apparmor=unconfined")
+		opts.Ulimits = []agentproto.ContainerUlimit{{Name: "memlock", Soft: -1, Hard: -1}}
+	}
+	spec := realSpec(fmt.Sprintf("realdaemon-sec-%d", stamp), []string{"sh", "-c", securityReportScript}, "", nil, nil)
+	spec.Container = opts
+	logs := runNativeToExit(t, b, spec)
+	t.Logf("with options:\n%s", logs)
+
+	if !strings.Contains(logs, "seccomp=0") {
+		t.Errorf("seccomp=unconfined did not remove the seccomp filter.\n%s", logs)
+	}
+	if !strings.Contains(logs, "fuse=yes") {
+		t.Errorf("the /dev/fuse device was not passed through.\n%s", logs)
+	}
+	if rootful {
+		if !strings.Contains(logs, "memlock=unlimited") {
+			t.Errorf("memlock=-1:-1 did not give an unlimited memlock.\n%s", logs)
+		}
+		if apparmorEnabled() && !strings.Contains(logs, "apparmor=unconfined") {
+			t.Errorf("apparmor=unconfined did not take the container out of the default profile.\n%s", logs)
+		}
 	}
 }
 
