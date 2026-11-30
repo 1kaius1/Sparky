@@ -177,6 +177,27 @@ class GuardTest(unittest.TestCase):
                 self.run_guard("Write", {"file_path": path, "content": f"a {EM_DASH} b"})
             )
 
+    def test_go_test_files_may_hold_non_ascii_fixtures(self):
+        path = os.path.join(self.project, "thing_test.go")
+        text = "// SPDX-License-Identifier: AGPL-3.0-or-later\n\nvar s = \"caf" + chr(0xE9) + "\"\n"
+        self.assertAllowed(self.run_guard("Write", {"file_path": path, "content": text}))
+        self.assertAllowed(
+            self.run_guard(
+                "Edit", {"file_path": path, "old_string": "x", "new_string": "caf" + chr(0xE9)}
+            )
+        )
+
+    def test_the_test_file_exemption_covers_go_tests_only(self):
+        path = os.path.join(self.project, "thing.go")
+        text = "// SPDX-License-Identifier: AGPL-3.0-or-later\n\nvar s = \"caf" + chr(0xE9) + "\"\n"
+        self.assertBlocked(self.run_guard("Write", {"file_path": path, "content": text}))
+
+    def test_new_go_test_file_still_needs_the_license_header(self):
+        path = os.path.join(self.project, "thing_test.go")
+        self.assertBlocked(
+            self.run_guard("Write", {"file_path": path, "content": "package thing\n"})
+        )
+
     # license header
 
     def test_new_go_file_without_header_is_blocked(self):

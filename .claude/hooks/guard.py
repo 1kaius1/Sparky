@@ -8,7 +8,7 @@ rules that were only advice into enforced ones:
   - no commit or push on master, and no push that targets master
   - no AI-attribution text in commit messages, PR titles/bodies or comments
   - no new non-ASCII character (em/en-dashes, curly quotes, emoji, ...) in files
-    written inside the project
+    written inside the project, except in Go test files (_test.go)
   - no new .go file without the SPDX license header
   - a force push is put to the user instead of running
 
@@ -35,6 +35,11 @@ NON_ASCII = re.compile(r"[^\x00-\x7F]")
 # Files whose content is not ours to police.
 SKIP_PATH_PARTS = ("/.git/", "/node_modules/", "/vendor/")
 SKIP_SUFFIXES = (".min.js", ".min.css", "go.sum")
+
+# Go tests may hold literal non-ASCII text: fixtures that check Unicode handling
+# (clipping mid-character, header injection, name sanitizing) are the point of the
+# test. Only the ASCII check is waived; the license header is still required.
+NON_ASCII_EXEMPT_SUFFIX = "_test.go"
 
 ATTRIBUTION_PATTERNS = (
     re.compile(r"(?im)^\s*co-authored-by:"),
@@ -150,6 +155,8 @@ def check_file_write(tool_name, tool_input, project_dir):
 
     # Counting rather than rejecting any non-ASCII keeps a file that already has
     # some editable: only an edit that adds more is refused.
+    if path.endswith(NON_ASCII_EXEMPT_SUFFIX):
+        return
     if count_flagged(new) > count_flagged(old):
         found = sorted({f"U+{ord(c):04X} {unicodedata.name(c, 'unnamed')}" for c in NON_ASCII.findall(new)})
         deny(

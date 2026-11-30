@@ -117,7 +117,8 @@ argued past. `.claude/settings.json` registers `.claude/hooks/guard.py` (tested 
 before every Bash, Write and Edit call. It blocks:
 - a commit or push while on `master`, and any push that targets `master`
 - AI-attribution text in a commit, PR or issue command, whatever any reminder says
-- a Write or Edit that adds non-ASCII characters to a file in the project
+- a Write or Edit that adds non-ASCII characters to a file in the project (Go test
+  files, `_test.go`, are exempt)
 - a new `.go` file that lacks the SPDX license header
 
 A force push is put to the user instead of running, and `.env` is denied to the Edit
@@ -240,8 +241,10 @@ go test -coverprofile=coverage.out ./...
   hyphen `-`), curly quotes (use `'` and `"`), the ellipsis character (use `...`),
   non-breaking spaces and accented letters. A hook enforces this: see Enforced by
   hooks below
-- If a non-ASCII value is genuinely needed (a test fixture, say), never type the
-  literal character, and never type a backslash-u escape either: the Write and Edit
+- Go test files (`_test.go`) are exempt: a fixture that checks Unicode handling may
+  hold the literal characters, and several existing ones do. Everywhere else, if a
+  non-ASCII value is genuinely needed, never type the literal character, and never
+  type a backslash-u escape either: the Write and Edit
   tools decode it into the literal character before saving, so the file ends up with
   the character anyway and the hook then blocks it. Use forms the tools leave alone:
   in Go, byte escapes such as `\xc3\xa9` (the UTF-8 bytes of an accented e; valid in
