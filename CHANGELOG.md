@@ -303,6 +303,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   from a new agent is simply ignored by an older server, which logs it.
 
 ### Fixed
+- Tests: the agent's config tests no longer depend on the developer's shell.
+  `TestLoad_DefaultsApply` failed whenever `LOG_FORMAT` (or any other optional
+  setting) was exported, because the config treats an empty value as unset and the
+  tests only set the required variables. The shared test helper now clears every
+  optional variable. Test code only; the shipped binaries are unchanged.
 - Agent: a large model no longer fails to load on a DGX Spark just because it is
   slow to start. The default `SPARKY_INSTANCE_STARTUP_TIMEOUT_SECONDS` is raised
   from 600 to 1800 (30 minutes). A 43 GB NVFP4 model needs about 10 minutes there
