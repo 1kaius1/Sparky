@@ -389,6 +389,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   already acknowledged, so an upgrade is never retroactively blocked.
 
 ### Changed
+- Recorded a finding from real hardware in `PLANNING.md` Known Issues: the default
+  `SPARKY_INSTANCE_STARTUP_TIMEOUT_SECONDS` of 600 is too short for a large NVFP4
+  model on a DGX Spark (a 43 GB checkpoint failed to load at 10 minutes though the
+  engine came up shortly after; 1800 worked). Documentation only; the default is
+  unchanged and the fix is left for a decision.
 - Mechanical project rules are now enforced by a hook instead of only written down.
   `.claude/hooks/guard.py` (registered in the new `.claude/settings.json`, with tests
   in `.claude/hooks/guard_test.py`) runs before every Bash, Write and Edit call and
