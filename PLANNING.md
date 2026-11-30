@@ -2713,3 +2713,23 @@ Two questions originally tracked here have moved on, not been deleted outright:
   searchable-or-restorable question, the storage location (disk, NFS, an
   `archive` schema, later S3), dataset scope and who may remove live data are
   still open. Not tied to the container log archive and not scheduled.
+
+- **Profile locks and scheduled rotation** - a user or team requests a lock on a
+  Model profile, an Admin approves or denies it, and while the lock is active that
+  profile loads on a schedule and keeps running until the next locked profile is
+  due to rotate in. Raised 2026-10-07 next to the free-text `comment` field on
+  Nodes, which is interim tooling (operators note by hand which team is using a
+  node today) and not part of this feature. Not scoped, not tied to a version, and
+  not decided; the sketch below is starting material only.
+  - A `profile_locks` entity: who or which team asked, the requested window or
+    recurring schedule, a status (`pending`, `approved`, `denied`, `active`,
+    `expired`) and the approving Admin.
+  - An approval workflow: who may request, and who may approve (likely Admin and
+    above, mirroring the other approval-shaped gates in `SCHEMA.md`).
+  - A rotation mechanism: what triggers the unload of the current instance and the
+    load of the next scheduled one, and how that works with the existing
+    `internal/lifecycle` orchestration and the Green/Blue/Red eligibility checks.
+  - Open questions: whether a lock stops manual loads and unloads by anyone who
+    does not hold it or only warns them; what happens when a rotation is missed
+    (node offline, out of memory); whether the feature needs its own audit
+    actions.
