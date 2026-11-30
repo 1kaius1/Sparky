@@ -303,6 +303,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   from a new agent is simply ignored by an older server, which logs it.
 
 ### Fixed
+- Agent: a large model no longer fails to load on a DGX Spark just because it is
+  slow to start. The default `SPARKY_INSTANCE_STARTUP_TIMEOUT_SECONDS` is raised
+  from 600 to 1800 (30 minutes). A 43 GB NVFP4 model needs about 10 minutes there
+  (weights, `torch.compile`, CUDA graph capture), so the 10 minute default
+  reported the load failed seconds before the engine came up. A crash or exit
+  still fails the load at once, so only a hung engine takes longer to report.
+  A value set in `secrets.env` still wins. `VERSION` bumped to `0.2.20`. The agent
+  must be upgraded; the server is unchanged.
 - Agent: a Podman node now actually gets its GPU. The agent asked Podman for a
   CDI GPU through the Docker-compatible API, which silently drops the request,
   so every container on a `podman` node started with no GPU and no error

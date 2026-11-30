@@ -44,8 +44,8 @@ type Config struct {
 	// check (agent/connection.Conn.waitForReady) waits for a newly started
 	// instance to prove it can genuinely serve before giving up and
 	// reporting the load itself as failed -
-	// SPARKY_INSTANCE_STARTUP_TIMEOUT_SECONDS, optional, defaulting to 600
-	// (10 minutes) - see agent/connection's defaultInstanceStartupTimeout
+	// SPARKY_INSTANCE_STARTUP_TIMEOUT_SECONDS, optional, defaulting to 1800
+	// (30 minutes) - see agent/connection's defaultInstanceStartupTimeout
 	// for why that default is generous. A non-positive value (here or via
 	// this env var) falls back to that same package-level default rather
 	// than disabling the check entirely - unlike TelemetryPollInterval,
@@ -111,13 +111,13 @@ const defaultModelStoragePath = "/opt/sparky/serviceloop/models"
 const bareMetalDefaultEngineInstallPath = "/opt/sparky/serviceloop/engines"
 
 // defaultInstanceStartupTimeoutSecs is SPARKY_INSTANCE_STARTUP_TIMEOUT_SECONDS'
-// own default (600s = 10 minutes) - deliberately the same value as
+// own default (1800s = 30 minutes) - deliberately the same value as
 // agent/connection's defaultInstanceStartupTimeout, kept as a separate
 // duplicated constant rather than an import: agent/config has no
 // dependency on agent/connection (the reverse dependency already exists),
 // matching this repo's existing precedent for small duplicated constants
 // across package boundaries (e.g. agent/connection's own vllmDefaultImage).
-const defaultInstanceStartupTimeoutSecs = 600
+const defaultInstanceStartupTimeoutSecs = 1800
 
 // defaultSSHKeyPath / defaultSSHHostKeyPath duplicate agent/provision's
 // exported defaults rather than importing it - agent/config has no

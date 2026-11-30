@@ -63,6 +63,24 @@ func TestLoad_DefaultsApply(t *testing.T) {
 	}
 }
 
+func TestLoad_InstanceStartupTimeout(t *testing.T) {
+	setAllRequired(t)
+	// 600 was too short for a 43 GB NVFP4 model on a DGX Spark, which needs
+	// about 10 minutes to become ready; the default must cover that.
+	cfg, err := Load()
+	if err != nil || cfg.InstanceStartupTimeoutSecs != 1800 {
+		t.Fatalf("default = %d, %v; want 1800", cfg.InstanceStartupTimeoutSecs, err)
+	}
+	t.Setenv("SPARKY_INSTANCE_STARTUP_TIMEOUT_SECONDS", "600")
+	if cfg, _ := Load(); cfg.InstanceStartupTimeoutSecs != 600 {
+		t.Errorf("override = %d, want 600", cfg.InstanceStartupTimeoutSecs)
+	}
+	t.Setenv("SPARKY_INSTANCE_STARTUP_TIMEOUT_SECONDS", "abc")
+	if _, err := Load(); err == nil {
+		t.Error("a non-numeric timeout must be a config error")
+	}
+}
+
 func TestLoad_PeerTransferAuthTTL(t *testing.T) {
 	setAllRequired(t)
 	cfg, err := Load()
