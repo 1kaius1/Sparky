@@ -397,7 +397,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   project file, and a new Go file without the license header; a force push is put to
   the user. The `.env` file is denied to the Edit tool. The character rule in
   `CLAUDE.md` is now plain: ASCII only, everywhere, including user-facing strings
-  (it previously allowed UTF-8 there). No code changed.
+  (it previously allowed UTF-8 there), except in Go test files (`_test.go`), where
+  fixtures that check Unicode handling may hold the literal characters. No code
+  changed.
 - Project instructions for AI-assisted work are restructured so a session no longer
   loads about 227 KB of reference text up front. `CLAUDE.md` is now a short core
   (non-negotiable rules, workflow, commands, code style); area rules load
