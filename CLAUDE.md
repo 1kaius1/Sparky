@@ -40,8 +40,12 @@ Read on demand, not auto-loaded:
   a design or touching an unfamiliar area.
 - `PLANNING.md` - status, milestones, Decisions Log. It is very large: grep it
   (`grep -n '^## \|^| 20' PLANNING.md`), never read it whole. Read `## Current Status`
-  for the milestone picture.
-- `CHANGELOG.md` - `[Unreleased]` is at the top; read it with offset/limit.
+  for the milestone picture. Decisions Log rows before 2026-10-01 are archived in
+  `docs/planning/`: search both (`grep -n '^| 2026-08-15' PLANNING.md docs/planning/*.md`).
+  New rows go at the end of the table in `PLANNING.md`, never in the archive.
+- `CHANGELOG.md` - `[Unreleased]` is at the top; read it with offset/limit. Entries
+  from before `0.2.1` are archived in `docs/changelog/`; new entries still go in
+  `CHANGELOG.md`.
 - `docs/DEVELOPMENT.md` (local build, database, first run), `docs/SERVER.md`
   (packaged server install and reference), `docs/AGENT.md` (agent install and
   operation).
