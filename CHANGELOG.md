@@ -394,6 +394,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   model on a DGX Spark (a 43 GB checkpoint failed to load at 10 minutes though the
   engine came up shortly after; 1800 worked). Documentation only; the default is
   unchanged and the fix is left for a decision.
+- Recorded the profile locks and scheduled rotation idea in `PLANNING.md` Future
+  Ideas: a team requests a lock on a Model profile, an Admin approves it, and the
+  profile loads on a schedule while the lock is active. Documentation only; nothing
+  is scoped or built.
 - Mechanical project rules are now enforced by a hook instead of only written down.
   `.claude/hooks/guard.py` (registered in the new `.claude/settings.json`, with tests
   in `.claude/hooks/guard_test.py`) runs before every Bash, Write and Edit call and
