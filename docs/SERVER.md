@@ -1,14 +1,14 @@
 # SERVER.md - Sparky Central Server: Zero to Running
 
-Companion to `CLAUDE.md` (full reference) and `ARCHITECTURE.md` (technical
-design). This file is a different kind of document from both: a single,
+Companion to `ARCHITECTURE.md` (technical design) and `CLAUDE.md` (project
+rules). This file is a different kind of document from both: a single,
 linear, assume-nothing walkthrough for standing up `sparky-server` for the
 first time, start to finish, ending at the point where the server is up,
 you're logged in, and it's waiting for a node agent to dial in. It is not a
 reference - every command here is also documented, with every option and
-edge case, in `CLAUDE.md`'s Build and Run section; this doc exists to get
-you through it once without having to decide anything you don't need to
-decide yet.
+edge case, in the Reference section at the end of this file; this doc exists
+to get you through it once without having to decide anything you don't need
+to decide yet.
 
 This doc stops once the server itself is ready. Installing `sparky-agent` on
 a GPU node (so it actually has something to connect) is a separate step,
@@ -156,8 +156,8 @@ that sentinel yet.
 
 **Already have your own Postgres?** Skip this script entirely. Set
 `DATABASE_URL` in `secrets.env` to your own connection string instead, and
-run migrations yourself - see `CLAUDE.md`'s Database Setup and Database
-Migrations sections for the exact commands against your own server. Then
+run migrations yourself - see `docs/DEVELOPMENT.md`'s Database Setup and
+`.claude/rules/database.md`'s Database Migrations for the exact commands against your own server. Then
 continue to Step 5 below.
 
 ---
@@ -207,7 +207,7 @@ you copied in Step 5.
 
 In the sidebar, go to **Nodes**, then **Register node**. Fill in a name,
 hostname, IP address, the runtime backend that node will use
-(`docker`/`podman`/`bare-metal` - see `CLAUDE.md` Nodes for what each
+(`docker`/`podman`/`bare-metal` - see `SCHEMA.md` Nodes for what each
 means), and its GPU/CPU memory. Submit.
 
 The confirmation page shows a **bearer token, exactly once** - copy it now.
@@ -250,7 +250,7 @@ status to "online" - at that point, this walkthrough is done.
   immediately.** `journalctl -u sparky-server -n 50` will show the real
   error - almost always a `secrets.env` value that's still wrong (a
   malformed `DATABASE_URL`, a partially-filled `LDAP_*` group - see
-  `CLAUDE.md` Configuration for the "all five or none" rule).
+  `.claude/rules/config.md` for the "all five or none" rule).
 
 ---
 
@@ -260,7 +260,7 @@ If you want AD/LDAP login instead of (or alongside) local accounts, fill in
 all five `LDAP_SERVER_ADDR`/`LDAP_BIND_DN`/`LDAP_BIND_PASSWORD`/
 `LDAP_BASE_DN`/`LDAP_ACCESS_GROUP_DN` variables in `secrets.env` before
 Step 6 (restart the service if you add them after it's already running) -
-see `CLAUDE.md`'s Configuration and Environment Variables for what each one
+see `.claude/rules/config.md` (Configuration and Environment Variables) for what each one
 means. With all five set, the login page offers a choice between AD and
 local accounts; the local `admin` account from Step 5 keeps working either
 way.
@@ -270,8 +270,167 @@ way.
 ## Where to go next
 
 - `docs/AGENT.md` - install `sparky-agent` on a GPU node (Step 9 above).
-- `CLAUDE.md` - the full reference this walkthrough is a shortcut through:
-  every environment variable, every install option, RBAC tiers, API
-  conventions, everything.
+- The Reference section at the end of this file - every install option and
+  edge case this walkthrough skips.
+- `docs/DEVELOPMENT.md` - running the server from source for development.
+- `.claude/rules/config.md` - every environment variable.
 - `ARCHITECTURE.md` - the technical design behind all of it.
 - `PLANNING.md` - current project status and roadmap.
+
+---
+
+# Reference: install methods and edge cases
+
+Moved here from `CLAUDE.md` (former "Build and Run" > "Bare-metal deployment (systemd)").
+
+## Bare-metal deployment (systemd)
+
+The walkthrough above is the shortcut; this section is the full reference
+for it, with every option and edge case. Local development (`go run`, a dev
+database, the first-run wizard) is in `docs/DEVELOPMENT.md`.
+
+For running `sparky-server` persistently (survives reboots and crashes)
+rather than as a foreground `go run` dev process. Three install methods, all
+producing the same end state (binary, systemd unit, `sparky` service account,
+an empty `/etc/sparky-server/secrets.env` to fill in) - built by
+`scripts/build_packages.sh` via [nfpm](https://nfpm.goreleaser.com) into
+`dist/`, mirroring `sparky-agent`'s own packaged install story (see
+`docs/AGENT.md` Install (bare metal)) but for the central app. All three land
+the binary at `/opt/sparky/bin/sparky-server`, with a
+`/usr/local/bin/sparky-server` symlink for convenience.
+
+**.deb** (Debian/Ubuntu):
+
+```bash
+sudo apt install ./sparky-server_<version>_<arch>.deb
+```
+
+**.rpm** (RHEL/Fedora/Rocky/Alma):
+
+```bash
+sudo dnf install ./sparky-server-<version>-1.<arch>.rpm
+```
+
+RPM has no equivalent of `apt purge` - a copy of `purge_rpm_server.sh` is left
+behind at `/usr/local/sbin/sparky-server-purge.sh` after `dnf remove`, for the
+same reasoning `docs/AGENT.md`'s own RPM purge note documents:
+
+```bash
+sudo dnf remove sparky-server
+sudo /usr/local/sbin/sparky-server-purge.sh   # optional - removes the sparky account + /etc/sparky-server
+```
+
+**Tarball** (any systemd-based distro):
+
+```bash
+tar xzf sparky-server-<version>-linux-<arch>.tar.gz
+cd sparky-server-<version>-linux-<arch>
+sudo ./install_server.sh
+```
+
+Not package-manager-owned, so the systemd unit installs to
+`/etc/systemd/system/sparky-server.service` instead of the `.deb`/`.rpm`
+packages' `/usr/lib/systemd/system/sparky-server.service`. `sudo
+./uninstall_server.sh [--purge]` reverses it.
+
+All three methods create the `sparky` service account and materialize
+`/etc/sparky-server/secrets.env` from `.env.example` (only if it doesn't
+already exist - an upgrade never overwrites an already-configured secrets
+file), enable the systemd unit, but deliberately do **not** start it on a
+fresh install - an unconfigured `secrets.env` would just crash-loop, the same
+reasoning `docs/AGENT.md`'s own install methods document. None of the three
+run `sparky-server setup` automatically: it's the interactive SuperAdmin
+break-glass credential prompt (`ARCHITECTURE.md` Security Considerations
+explains why this stays CLI-only, human-driven), so it's never appropriate to
+automate regardless of how the database gets set up. By default the database
+itself is also a separate manual step (`createdb`, `migrate`, see `docs/DEVELOPMENT.md` Database Setup) - but
+see Optional local database below for a way to skip that.
+
+### Optional local database
+
+Each install method can also stand up a dedicated local Postgres and wire
+`DATABASE_URL` into `secrets.env` for you - useful for a single personal
+server where running a separate database host is overkill. Two methods,
+picked per-host based on what's actually allowed there (a locked-down
+office machine under change control vs. a homelab box where anything goes):
+
+- **`podman`** - a persistent, systemd-managed Postgres container
+  (`sparky-local-postgres.service`, a named volume, bound to `127.0.0.1`
+  only). No OS package installed - only a container.
+- **`native`** - installs the distro's own `postgresql`/`postgresql-server`
+  package and creates a dedicated `sparky` role and database on it.
+
+Either way: a random password is generated (never hardcoded, never reused
+between installs), `DATABASE_URL` is written into `/etc/sparky-server/secrets.env`
+automatically, and migrations run immediately afterward using a `migrate`
+binary and copy of `migrations/` bundled into the package itself - no
+separately-installed `migrate` CLI or Go toolchain needed on the target host.
+This never touches `sparky-server setup` - that stays manual regardless, per
+above. Skipped entirely (and harmless to invoke) if `DATABASE_URL` in
+`secrets.env` is already something other than the `.env.example` placeholder,
+so it's always safe to opt in even on an upgrade.
+
+None of the three install methods (`.deb`, `.rpm`, tarball) provision a
+database, or pass a method choice through, at install time - installing
+never needs an inline environment-variable assignment before `sudo` (some
+environments' policy disallows that) or a CLI flag. Every method does the
+same thing afterward instead: install plainly, edit `secrets.env`, then run
+one standalone script.
+
+```bash
+sudo apt install ./sparky-server_<version>_<arch>.deb
+# or: sudo dnf install ./sparky-server-<version>-1.<arch>.rpm
+# or, for the tarball: sudo ./install_server.sh
+```
+
+Edit `/etc/sparky-server/secrets.env` with real values for your deployment,
+then set `SPARKY_SETUP_UNACKNOWLEDGED=0` in that same file (or delete the
+line) to confirm you've actually done so - the next command refuses to run
+against a `secrets.env` that still has `SPARKY_SETUP_UNACKNOWLEDGED=1`, the
+value it ships with, as a fail-fast guard against running real database
+setup against an unedited template nobody has reviewed. (A `secrets.env`
+from before this check existed has no such line at all and is treated as
+already acknowledged - upgrading an already-configured install is never
+retroactively blocked.) Then, for a local database:
+
+```bash
+sudo /opt/sparky/share/sparky-server/sparky-server-db-setup.sh podman
+```
+
+(substitute `native` for `podman` as needed). This is the one path for
+local-database setup across every install method - the right command to run
+any time after install, not just immediately after it, and safe to re-run
+(including on an upgrade): it's also skipped harmlessly if `DATABASE_URL` in
+`secrets.env` is already something other than the `.env.example` placeholder.
+
+Neither the podman container nor a native install is ever torn down by
+`uninstall_server.sh --purge` or the package's own purge path - it's a real
+database that may hold real data, and removing it is never implied by
+removing the `sparky-server` package. Tearing it down, if ever wanted, is a
+separate, deliberate, manual step.
+
+Once `secrets.env` has a real `DATABASE_URL` (by either path) and migrations
+have run:
+
+```bash
+sudo systemctl start sparky-server   # serves 503 SETUP_REQUIRED until setup below runs
+sudo -u sparky /opt/sparky/share/sparky-server/run-with-secrets-env.sh /opt/sparky/bin/sparky-server setup
+```
+
+`setup` is invoked directly as the `sparky` account rather than through
+systemd, so its own process needs the same environment `secrets.env` gives
+the running service - `run-with-secrets-env.sh` (bundled by every install
+method) achieves that without needing a second copy of its values. It
+exists specifically because `secrets.env` is written in systemd's
+`EnvironmentFile=` format, not shell syntax - `.`/`source`-ing it directly
+(this file's own earlier documented approach) breaks on any value
+containing an unquoted space, such as `.env.example`'s own example
+`LDAP_BIND_DN` - systemd's parser takes the whole rest of the line as the
+value regardless of spaces, but a real shell sourcing the same file
+word-splits it instead, turning part of the value into a second "command"
+the shell then fails to find. The service itself does not need restarting
+afterward; per `docs/DEVELOPMENT.md` First Run, it picks up setup's completion on its very
+next request.
+
+Only the owning service account and root can read `secrets.env` - see
+`ARCHITECTURE.md` Security Considerations.

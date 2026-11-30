@@ -389,6 +389,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   already acknowledged, so an upgrade is never retroactively blocked.
 
 ### Changed
+- Project instructions for AI-assisted work are restructured so a session no longer
+  loads about 227 KB of reference text up front. `CLAUDE.md` is now a short core
+  (non-negotiable rules, workflow, commands, code style); area rules load
+  automatically from `.claude/rules/` when the matching files are touched, and
+  `internal/db/CLAUDE.md` and `agent/CLAUDE.md` pull in `SCHEMA.md` and
+  `docs/AGENT.md` only in those areas. Local build and run instructions moved to the
+  new `docs/DEVELOPMENT.md`, and the bare-metal deployment reference moved to the end
+  of `docs/SERVER.md`; the README and `ARCHITECTURE.md` pointers were updated. The
+  versioning rule now says every code change gets a proposed version bump and a
+  docs-only change is put to the maintainer first. No code changed.
 - A vLLM profile's shared memory size is now a container option, not a vLLM
   engine parameter: `shm_size_gb` is no longer accepted in the engine params
   (it was always a `docker run` setting, not a `vllm serve` flag). Migration
