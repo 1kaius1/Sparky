@@ -72,9 +72,9 @@ model.
 zero to a running server with a node registered and ready for an agent to
 connect, assuming nothing. The condensed version:
 
-**Central app** - install via `.deb`, `.rpm`, or a tarball (see `CLAUDE.md`
-Build and Run, Bare-metal deployment (systemd), for all three and full
-configuration details), then complete database setup and first run:
+**Central app** - install via `.deb`, `.rpm`, or a tarball (see `docs/SERVER.md`,
+including its Reference section, for all three and full configuration
+details), then complete database setup and first run:
 
 ```bash
 sudo apt install ./sparky-server_<version>_<arch>.deb      # Debian/Ubuntu
@@ -90,8 +90,8 @@ sudo -u sparky /opt/sparky/share/sparky-server/run-with-secrets-env.sh /opt/spar
 No separate Postgres to stand up first? `sparky-server-db-setup.sh` above
 provisions one for you (a persistent podman container, or a native
 `postgresql-server` package) and wires `DATABASE_URL` + runs migrations
-automatically - see `CLAUDE.md` Bare-metal deployment (systemd), Optional
-local database.
+automatically - see `docs/SERVER.md` Reference, Optional local
+database.
 
 **Node agent** - install via `.deb`, `.rpm`, or a tarball (see `docs/AGENT.md`
 Build and Install for all three and full configuration details):
@@ -113,7 +113,7 @@ tar xzf sparky-agent-<version>-linux-<arch>.tar.gz && cd sparky-agent-<version>-
 Kubernetes and Podman-native deployment are for the **central app**; compute-node
 agents already install identically everywhere via the bare-metal packages above,
 regardless of how the central app itself is deployed. Full installation and
-first-run setup details are in `docs/AGENT.md` (for node agents) and `CLAUDE.md`
+first-run setup details are in `docs/AGENT.md` (for node agents) and `docs/SERVER.md`
 (for the central app).
 
 ---
@@ -127,7 +127,8 @@ first-run setup details are in `docs/AGENT.md` (for node agents) and `CLAUDE.md`
 | `ARCHITECTURE.md` | Components, protocol, security, deployment model |
 | `SCHEMA.md` | Full database schema reference |
 | `PLANNING.md` | Goals, milestones, open questions, and the full decisions log with rationale |
-| `CLAUDE.md` | Tech stack, repo layout, build/test commands, conventions |
+| `CLAUDE.md` | Project rules for AI-assisted work: non-negotiables, workflow, commands, code style. Area rules load from `.claude/rules/` |
+| `docs/DEVELOPMENT.md` | Local development: build, database, first run |
 
 ---
 

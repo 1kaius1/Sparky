@@ -1,8 +1,9 @@
 # Architecture
 
 This document describes the technical architecture of Sparky. It is a stable
-reference - update it when structural changes are made, not for every commit. Claude
-Code should read this alongside `CLAUDE.md` at the start of every session.
+reference - update it when structural changes are made, not for every commit. It is
+not loaded automatically: Claude Code reads the section for the area it is changing
+(`grep -n '^## ' ARCHITECTURE.md` lists them), as `CLAUDE.md` instructs.
 
 The full data model lives in the companion document `SCHEMA.md` - referenced
 throughout this file rather than duplicated.
@@ -447,7 +448,7 @@ OpenAI-compatible convention, and approachability for an open-source audience (n
 protobuf toolchain required to inspect traffic).
 
 The agent WebSocket endpoint is `GET /agent/connect` - deliberately outside
-`/api/v1` (CLAUDE.md API Conventions), since it's a WebSocket upgrade
+`/api/v1` (`.claude/rules/http-api.md` API Conventions), since it's a WebSocket upgrade
 authenticated by the node's own bearer token, not a REST call authenticated by a
 session cookie. This is what `SPARKY_CENTRAL_URL` (docs/AGENT.md Configuration)
 resolves to. The first message the agent sends after the upgrade must be a
@@ -726,7 +727,7 @@ configuration surface:
 
 - **Bare metal**: a packaged installer for the central app itself, mirroring the
   node agent's own install story - `.deb`/`.rpm` (built via `nfpm`) or a tarball
-  with `install_server.sh` - see `CLAUDE.md` Build and Run for the full sequence.
+  with `install_server.sh` - see `docs/SERVER.md` for the full sequence.
   A dedicated `sparky` service account runs the process under systemd
   (`deploy/systemd/sparky-server.service`); Postgres is installed locally or
   pointed at a remote instance via config, unaffected by this packaging.
