@@ -445,7 +445,7 @@ come from Secrets, identically to the server.
 | `SPARKY_GPU_CHECK_IMAGE`         | No       | `docker.io/library/ubuntu:24.04` | Image `sparky-agent check-gpu` runs its probe in; any image works (the runtime injects `nvidia-smi`). Set it for a node that cannot pull the default. Read only by `check-gpu`. See Verifying GPU passthrough below |
 | `SPARKY_PEER_TRANSFER_AUTH_TTL_SECONDS` | No | `7200` | How long a source-side peer-transfer authorization stays usable if never revoked; non-positive means the default. See Peer-to-peer model transfer below |
 | `SPARKY_TELEMETRY_POLL_INTERVAL` | No       | `5s`    | How often telemetry is collected and pushed              |
-| `SPARKY_INSTANCE_STARTUP_TIMEOUT_SECONDS` | No | `600` | How long a `load_instance`'s readiness check waits for the engine to prove it can genuinely serve before giving up and reporting the load failed - see Engine readiness and health checks below |
+| `SPARKY_INSTANCE_STARTUP_TIMEOUT_SECONDS` | No | `1800` | How long a `load_instance`'s readiness check waits for the engine to prove it can genuinely serve before giving up and reporting the load failed - see Engine readiness and health checks below |
 | `SPARKY_HEALTH_CHECK_INTERVAL_SECONDS` | No | `60` | How often each running instance's liveness/load is re-checked and reported back - see Engine readiness and health checks below |
 | `LOG_LEVEL`                      | No       | `info`  | |
 | `LOG_FORMAT`                     | No       | `json`  | |
@@ -718,10 +718,13 @@ Polls, up to `SPARKY_INSTANCE_STARTUP_TIMEOUT_SECONDS`:
 
 A load that never becomes reachable before the timeout elapses is reported
 failed, timeout or not - "gave up waiting" is still an honest failure to
-report, not a success to assume. The timeout is generous by design (default 10
+report, not a success to assume. The timeout is generous by design (default 30
 minutes) since it only matters for the rare "never comes up, never crashes"
 case - a real load usually resolves via outcome 1 or 3 long before it, however
-long a large model legitimately takes to load from disk.
+long a large model legitimately takes to load from disk. The earlier 10 minute
+default was too short on real hardware: a 43 GB NVFP4 model on a DGX Spark
+needs about 10 minutes (weights, `torch.compile`, CUDA graph capture) and was
+reported failed seconds before vLLM came up.
 
 **Model id.** The central app launches every engine with the *profile's name*
 as the id it serves its model under (vLLM `--served-model-name=<name>`,

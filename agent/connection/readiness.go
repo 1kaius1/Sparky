@@ -24,8 +24,12 @@ import (
 // since waitForReady already returns as soon as a real completion succeeds
 // (usually far sooner) or as soon as the process/container exits (also far
 // sooner) - a legitimately large model loading from disk is the case this
-// number has to accommodate.
-const defaultInstanceStartupTimeout = 10 * time.Minute
+// number has to accommodate. 10 minutes was not enough on real hardware: a
+// 43 GB NVFP4 checkpoint on a DGX Spark spends about 5 minutes loading
+// weights and several more on torch.compile and CUDA graph capture before
+// vLLM serves, so the load was reported failed seconds before it succeeded.
+// Keep in step with agent/config's defaultInstanceStartupTimeoutSecs.
+const defaultInstanceStartupTimeout = 30 * time.Minute
 
 // readinessPollInterval is how often waitForReady re-checks liveness/
 // readiness while waiting.
