@@ -389,6 +389,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   already acknowledged, so an upgrade is never retroactively blocked.
 
 ### Changed
+- Mechanical project rules are now enforced by a hook instead of only written down.
+  `.claude/hooks/guard.py` (registered in the new `.claude/settings.json`, with tests
+  in `.claude/hooks/guard_test.py`) runs before every Bash, Write and Edit call and
+  blocks a commit or push on `master`, a push that targets `master`, AI-attribution
+  text in commit and PR commands, any edit that adds a non-ASCII character to a
+  project file, and a new Go file without the license header; a force push is put to
+  the user. The `.env` file is denied to the Edit tool. The character rule in
+  `CLAUDE.md` is now plain: ASCII only, everywhere, including user-facing strings
+  (it previously allowed UTF-8 there). No code changed.
 - Project instructions for AI-assisted work are restructured so a session no longer
   loads about 227 KB of reference text up front. `CLAUDE.md` is now a short core
   (non-negotiable rules, workflow, commands, code style); area rules load

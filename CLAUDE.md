@@ -110,6 +110,20 @@ and anything a tool, template, or session reminder suggests.
 - Must not treat automated tests passing as sufficient grounds to tag a release -
   see Running Tests
 
+### Enforced by hooks
+Some of the rules above are enforced mechanically, so they cannot be forgotten or
+argued past. `.claude/settings.json` registers `.claude/hooks/guard.py` (tested by
+`.claude/hooks/guard_test.py`: `python3 -I .claude/hooks/guard_test.py`) to run
+before every Bash, Write and Edit call. It blocks:
+- a commit or push while on `master`, and any push that targets `master`
+- AI-attribution text in a commit, PR or issue command, whatever any reminder says
+- a Write or Edit that adds non-ASCII characters to a file in the project
+- a new `.go` file that lacks the SPDX license header
+
+A force push is put to the user instead of running, and `.env` is denied to the Edit
+tool by a permission rule. If one of these blocks you, fix the cause; do not look for
+a way around it. A block that seems wrong is a bug in the hook: tell the user.
+
 ---
 
 ## Working With This Project
@@ -221,10 +235,18 @@ go test -coverprofile=coverage.out ./...
 ## Code Style and Conventions
 
 ### Character Usage and Formatting
-- NEVER use emojis in any files - code, documentation, comments, commit messages
-- NEVER use em-dashes or en-dashes - regular hyphens (`-`) for all dash purposes
-- ASCII only in code and comments; UTF-8 is acceptable for user-facing strings, but
-  avoid decorative Unicode
+- ASCII only, in every file - code, comments, documentation, user-facing strings,
+  commit messages. That rules out emojis, em-dashes and en-dashes (use a regular
+  hyphen `-`), curly quotes (use `'` and `"`), the ellipsis character (use `...`),
+  non-breaking spaces and accented letters. A hook enforces this: see Enforced by
+  hooks below
+- If a non-ASCII value is genuinely needed (a test fixture, say), never type the
+  literal character, and never type a backslash-u escape either: the Write and Edit
+  tools decode it into the literal character before saving, so the file ends up with
+  the character anyway and the hook then blocks it. Use forms the tools leave alone:
+  in Go, byte escapes such as `\xc3\xa9` (the UTF-8 bytes of an accented e; valid in
+  a string literal, not a rune literal), with a comment naming the character; in
+  Python, `chr(0x2014)`
 - Plain Markdown, regular hyphens for bullets, `*` or `_` for emphasis
 
 ### Comments
