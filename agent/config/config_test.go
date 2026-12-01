@@ -20,6 +20,21 @@ func setAllRequired(t *testing.T) {
 	t.Setenv("SPARKY_BEARER_TOKEN", "token")
 	t.Setenv("SPARKY_NODE_NAME", "spark-1")
 	t.Setenv("SPARKY_RUNTIME_BACKEND", "podman")
+
+	// Clear every optional variable too: the config treats an empty value as
+	// unset, so a developer's own shell (LOG_FORMAT=text, say) can no longer
+	// leak into a test that asserts a default. Tests that need a value set it
+	// after calling this.
+	for _, name := range []string{
+		"LOG_FORMAT", "LOG_LEVEL",
+		"SPARKY_ENGINE_INSTALL_PATH", "SPARKY_HEALTH_CHECK_INTERVAL_SECONDS",
+		"SPARKY_INSTANCE_STARTUP_TIMEOUT_SECONDS", "SPARKY_LLAMACPP_BINARY_PATH",
+		"SPARKY_MODEL_STORAGE_PATH", "SPARKY_PEER_TRANSFER_AUTH_TTL_SECONDS",
+		"SPARKY_SSH_HOST_KEY_PATH", "SPARKY_SSH_KEY_PATH",
+		"SPARKY_TELEMETRY_POLL_INTERVAL", "SPARKY_VLLM_BINARY_PATH",
+	} {
+		t.Setenv(name, "")
+	}
 }
 
 func TestLoad_AllRequiredPresent_Succeeds(t *testing.T) {
