@@ -303,6 +303,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   from a new agent is simply ignored by an older server, which logs it.
 
 ### Fixed
+- Security: a state-changing request whose `Content-Type` wasn't a recognized
+  form (`application/x-www-form-urlencoded` or `multipart/form-data`) skipped
+  CSRF validation entirely instead of failing it - a cross-site HTML form using
+  `enctype="text/plain"`, or omitting the attribute altogether, produces exactly
+  that shape, and since every write route (`Load`, `Unload`, alert read/dismiss,
+  and others) is addressed by its URL path alone, a bare form with no fields was
+  a complete forged request. `RequireCSRF` now skips the check only for a JSON
+  request (the one case a plain HTML form cannot produce without JavaScript and
+  a CORS preflight); every other content type, including one with no
+  `Content-Type` header at all, must now present a valid token. `VERSION`
+  bumped to `0.2.21`. No behavior change for any real caller: htmx sends the
+  CSRF header unconditionally and a classic form is always urlencoded or
+  multipart. `SameSite=Lax` on the session cookie was the only thing stopping
+  this in a current browser before now.
 - Tests: the agent's config tests no longer depend on the developer's shell.
   `TestLoad_DefaultsApply` failed whenever `LOG_FORMAT` (or any other optional
   setting) was exported, because the config treats an empty value as unset and the

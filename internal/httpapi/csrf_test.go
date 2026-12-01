@@ -238,6 +238,50 @@ func TestRequireCSRF_MultipartMissingToken_Rejected(t *testing.T) {
 	}
 }
 
+// TestRequireCSRF_TextPlainNoToken_Rejected and
+// TestRequireCSRF_NoContentType_Rejected are the regression coverage for
+// closing the gap recorded in PLANNING.md's Known Issues: RequireCSRF used
+// to skip validation entirely for any request that wasn't a recognized
+// form (isFormRequest), not just a JSON one. A cross-site HTML form using
+// enctype="text/plain", or a bare form with no enctype/method attributes
+// at all, produces exactly these two shapes - and since every write route
+// is addressed by its URL path alone, neither needs a request body to be a
+// complete forged request.
+func TestRequireCSRF_TextPlainNoToken_Rejected(t *testing.T) {
+	api := testAPIForCSRF(t)
+	called := false
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { called = true })
+
+	req := httptest.NewRequest(http.MethodPost, "/instances/target-1/unload", nil)
+	req.Header.Set("Content-Type", "text/plain")
+	rec := httptest.NewRecorder()
+	api.RequireCSRF(next).ServeHTTP(rec, req)
+
+	if called {
+		t.Error("next handler was called for a text/plain request with no CSRF token at all")
+	}
+	if rec.Code != http.StatusForbidden {
+		t.Errorf("status = %d, want %d", rec.Code, http.StatusForbidden)
+	}
+}
+
+func TestRequireCSRF_NoContentType_Rejected(t *testing.T) {
+	api := testAPIForCSRF(t)
+	called := false
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { called = true })
+
+	req := httptest.NewRequest(http.MethodPost, "/instances/target-1/unload", nil)
+	rec := httptest.NewRecorder()
+	api.RequireCSRF(next).ServeHTTP(rec, req)
+
+	if called {
+		t.Error("next handler was called for a request with no Content-Type and no CSRF token at all")
+	}
+	if rec.Code != http.StatusForbidden {
+		t.Errorf("status = %d, want %d", rec.Code, http.StatusForbidden)
+	}
+}
+
 func TestRequireCSRF_JSONRequest_Skipped(t *testing.T) {
 	api := testAPIForCSRF(t)
 	called := false
