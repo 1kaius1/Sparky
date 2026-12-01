@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Tests: a `-tags realbrowser` suite (`go test -tags realbrowser ./tests/realbrowser/...`,
+  `docs/DEVELOPMENT.md`) drives a real headless Firefox (via `geckodriver`) against a
+  real `sparky-server` built fresh and a disposable Postgres, committing the manual
+  real-browser verification method used for the Metrics chart, SSE live-refresh and
+  `instance_health` checks (PLANNING.md's 2026-12-01 Decisions Log) as repeatable
+  tests. Opt-in and local, like the existing `-tags realdaemon` suite - not CI-gated,
+  since this repo has no CI workflow. Test code only; the shipped binaries are
+  unchanged.
 - `sparky-entra-probe`, a small program that checks the Entra sign-in code against a
   real tenant and writes a report that is safe to share by construction. Whoever has
   a tenant builds it from this repository's source and runs it with an app

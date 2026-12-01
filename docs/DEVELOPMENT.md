@@ -119,5 +119,33 @@ Nothing to build - templates and static assets are served directly by the Go bin
 via `embed.FS`. Editing a template or a static file just requires a server restart
 (or a dev-mode hot-reload flag, if added later) - no separate compile step.
 
+## Real-Browser Tests
+
+```bash
+go test -tags realbrowser ./tests/realbrowser/...
+```
+
+Opt-in, local, not CI-gated (this repo has no CI workflow) - mirrors
+`agent/runtime/containers/realdaemon_test.go`'s own `-tags realdaemon` convention:
+skipped entirely without the tag, and skipped with a clear message (not a hard
+failure) if a prerequisite tool isn't on `PATH`. Builds a real `sparky-server` (and,
+for the `instance_health` test, a real `sparky-agent`) fresh from the current source
+tree against a disposable Postgres, and drives a real headless Firefox over it -
+closing the Known Issues rows that previously needed a one-off manual pass to verify
+(see `PLANNING.md`'s 2026-12-01 Decisions Log entries for the manual passes this
+replaces).
+
+Prerequisites, beyond the `migrate` CLI already required above:
+
+```bash
+# podman - for the suite's disposable Postgres, same recipe as Database Setup above
+
+# geckodriver - driven directly, not through a Selenium/WebDriver client library.
+# Install from Mozilla's GitHub releases (the firefox-geckodriver apt package is a
+# dead, transitional package on Debian/Ubuntu-family distros, including Linux Mint):
+# https://github.com/mozilla/geckodriver/releases - extract the single binary to
+# ~/.local/bin/geckodriver (or anywhere on PATH)
+```
+
 ---
 
