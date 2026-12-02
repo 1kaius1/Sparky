@@ -47,7 +47,7 @@ detail (PR references, design rationale, bugs found and fixed).
 | v0.3.0 - Multi-Spark clustering | Not started | Everything |
 | v0.4.0 - Historical metrics | Not started | Everything |
 | v0.5.0 - Deployment maturity | Not started | Everything |
-| v1.0.0 - Production-ready release | Not started | Everything |
+| v1.0.0 - Production-ready release | In progress | Built toward it: alerts, application groups, stale container monitoring and the scheduler, email delivery, container log archive and viewer, bare-metal engine log retention, profile environment variables and container options, and the Entra ID sign-in client with a fake tenant and probe (not wired into the server). Open: Entra PRs 3 to 6 and real-tenant verification, responsive UI, relative timestamps and Level B live refresh, and the test-coverage, documentation, cross-platform and security-review passes |
 
 **v0.1.0** - built and merged: AD/LDAP auth and session handling; Users/RBAC
 tiers/SuperAdmin break-glass; the audit log; the node registry; the full agent
@@ -1922,9 +1922,7 @@ Releases; and per-profile engine version pinning.
         indicator + toasts. Client-updated relative timestamps split into
         their own follow-up (below) - they touch ~7 `internal/httpapi`
         view-model handlers, a different kind of change from the rest.
-        Landed in code; not yet reconfirmed in a real browser (see Known
-        Issues) - same "needs a human glancing at the page" gap as the
-        Metrics chart row below.
+        Reconfirmed in a real browser 2026-12-01 (see Known Issues).
   - [ ] Client-updated relative timestamps (split from "Level A + Tier 0"
         above) - render machine-readable timestamps in a `<time datetime>`
         wrapper on the transfer / instance / audit / inventory / metrics
@@ -1943,16 +1941,19 @@ Releases; and per-profile engine version pinning.
         rewrite of the live-update layer). Plus a single shared short-TTL (1-2s)
         cache on `GET /metrics/chart-data`. Committed; pre- vs post-1.0.0 timing
         still open.
-  - [ ] Running-instance lifecycle correctness (2026-10-08 Decisions Log; three
+  - [x] Running-instance lifecycle correctness (2026-10-08 Decisions Log; three
         Known Issues, all required for 1.0.0): an instance whose container or
         process is not running when it is expected to be shows the health
         state Dead (red) and Unload cleans it up (done 2026-10-08, migration
         `000038`); health reporting resumes for
         instances that survive an agent restart (done 2026-10-08); stale and failed containers
         are cleaned up without ever touching a live instance (that third
-        part is the "Container log archive and cleanup" item below).
-  - [ ] Container log archive and cleanup (2026-10-08 Decisions Log, "container
-        cleanup and log archive") - every container removal first archives the
+        part is the "Container log archive and cleanup" item below, done in
+        0.2.17).
+  - [x] Container log archive and cleanup (2026-10-08 Decisions Log, "container
+        cleanup and log archive"; archive built in 0.2.9 and 0.2.10, the
+        scheduled and manual cleanup as stale container monitoring in 0.2.17)
+        - every container removal first archives the
         container's log (last N lines, N from 1 to ALL, default 2000) to
         Postgres and removes the container only after the central app confirms
         the archive; a server-driven scheduled cleanup with preview, and a
@@ -1981,7 +1982,7 @@ Releases; and per-profile engine version pinning.
         change; scheduled/manual cleanup does not apply to bare-metal the way
         it does to containers, since a bare-metal instance is always
         archived-then-removed synchronously and never piles up as a leftover.
-  - [ ] Alerts and stale container monitoring (2026-10-26 Decisions Log) -
+  - [x] Alerts and stale container monitoring (2026-10-26 Decisions Log) -
         replaces the "scheduled and manual cleanup" step of the container
         lifecycle work. An in-app alerts inbox with an unread badge (user,
         tier and application-group audiences); stale container monitoring
@@ -1997,7 +1998,10 @@ Releases; and per-profile engine version pinning.
   - [ ] Microsoft Entra ID sign-in and group membership, as the alternative
         to Active Directory (maintainer, 2026-10-26: almost all organizations
         authenticate with Entra ID rather than an on-prem AD, so a deployment
-        that can only use AD cannot be adopted by most of them). Required for
+        that can only use AD cannot be adopted by most of them). Status:
+        PRs 1 and 2 of the six are merged (#176, #179) and nothing is wired
+        into the server; PRs 3 to 6 are not built, and a real-tenant probe
+        run gates PR 3. Required for
         1.0.0 and part of the MVP. Replaces the v0.5.0 line "OIDC/Entra ID
         identity provider (migration path activated)", which was authentication
         only and framed as a later migration away from AD; the requirement is
@@ -2159,8 +2163,9 @@ here can stay in sync with; this section exists for a one-line pointer, not a
 duplicate checklist.
 
 - **Alerts and related work, agreed 2026-10-26.** Designed with the maintainer;
-  the reasoning is in the four 2026-10-26 Decisions Log entries. Nothing here
-  is built yet. Ordered, each as its own PR:
+  the reasoning is in the four 2026-10-26 Decisions Log entries. Items 1 to 4
+  are built (0.2.14 to 0.2.18); items 5 and 6 are not. Ordered, each as its
+  own PR:
   1. **Alerts core** - tables, inbox, unread badge, deduplication and
      automatic resolve, user and tier audiences, retention, audit of user
      actions, and one real producer (an instance going Dead). Built in 0.2.14
@@ -2188,12 +2193,28 @@ duplicate checklist.
   Of these, only 1 to 3 are tied to a 1.0.0 milestone item today (above);
   where 4 to 6 land is not decided.
 
-- **Container lifecycle work in progress (as of 2026-10-08).** Done and merged:
+- **Profile tuning (approved 2026-10-30).** Phase 1 part 1 (profile
+  environment variables, container options, `extra_args`, the restructured
+  profile form) is merged (#178, 0.2.19) and validated on rootless and rootful
+  Podman (#193). Next, one PR each, in this order: image-permission gating
+  (Admin plus granted PowerDev), the vLLM flag catalog, the llama.cpp flag
+  catalog; Spark Arena recipe import last. See the 2026-10-30 and 2026-11-04
+  Decisions Log entries.
+
+- **Entra ID sign-in and groups.** PR 1 (design, #176) and PR 2 (sign-in
+  client, fake tenant, probe v1; #179) are merged; nothing is wired into the
+  server yet and PRs 3 to 6 are not built. Verified against a mock only; per
+  #179's description, running the probe against a real tenant is the gate
+  before PR 3 (Graph client and groups) starts. See `docs/ENTRA_DESIGN.md`
+  section 9 for the PR order.
+
+- **Container lifecycle work (complete as of 2026-12-02; the checklist below is
+  kept as the record of the 2026-10-08 plan).** Done and merged:
   the docker-group join in `sparky-agent setup` (#154), the Dead instance
   health state (#156), health reporting resuming after an agent restart
-  (#157). Still to build, in this order, each as its own PR - the full design
-  and the reasons are in the 2026-10-08 "container cleanup and log archive"
-  Decisions Log entry; this is the checklist to resume from:
+  (#157). The remaining steps were built in this order, each as its own PR -
+  the full design and the reasons are in the 2026-10-08 "container cleanup and
+  log archive" Decisions Log entry:
   1. **Archive before remove.** (Done: the Unload path in 0.2.9, failed launches
      and replace-on-launch in 0.2.10 - see the 2026-10-09 Decisions Log entries;
      the live viewer and retention are the next PR.) New migration and table for archived logs (one
@@ -2227,13 +2248,13 @@ duplicate checklist.
      container that is not Sparky's, and decide how to treat legacy
      `sparky-instance-<id>` containers with no label (proposed: only if exited).
   3. The GUI log viewer is built (saved logs in 0.2.9, the Profiles last-run line
-     in 0.2.10, the live view and retention in 0.2.13). Still to build: the
-     file-backed bare-metal engine logs (a v1.0.0 milestone item above).
+     in 0.2.10, the live view and retention in 0.2.13). The file-backed
+     bare-metal engine logs were built 2026-12-01 (#192).
 
 - The live-page data-refresh "Level A + Tier 0" fix (2026-09-08 Decisions
   Log) landed the same day it was approved - morph-swap, per-page topic
   scoping, the focus guard, and the `instance_health` listener are all in
-  `web/static/js/sse.js`; only a real-browser reconfirmation remains (Known
+  `web/static/js/sse.js`; reconfirmed in a real browser 2026-12-01 (Known
   Issues). "Level B" is committed with its pre- vs post-1.0.0 timing still
   open - the next real decision point in this area, not yet started; "Level
   C" is deferred to Future Ideas.
