@@ -81,7 +81,7 @@ func main() {
 		defer c.Close()
 		runtimeBackend = c
 	case "bare-metal":
-		runtimeBackend = baremetal.New()
+		runtimeBackend = baremetal.New(cfg.EngineLogPath)
 	default:
 		logger.Fatalf("config: unknown SPARKY_RUNTIME_BACKEND %q (want docker, podman, or bare-metal)", cfg.RuntimeBackend)
 	}

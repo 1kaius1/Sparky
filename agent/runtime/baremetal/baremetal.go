@@ -47,10 +47,9 @@ type trackedProcess struct {
 	// reading it after <-done is race-free).
 	waitErr error
 
-	// logs captures the most recent combined stdout/stderr this process
-	// produced - see logbuffer.go and Logs below. The health-reporting
-	// pass this type's own former doc comment anticipated.
-	logs *logBuffer
+	// logs captures this process's combined stdout/stderr to a durable,
+	// rotating file - see logfile.go and Logs below.
+	logs *engineLog
 }
 
 // Backend execs engine processes directly and tracks them by instance ID,
@@ -59,11 +58,16 @@ type trackedProcess struct {
 type Backend struct {
 	mu        sync.Mutex
 	processes map[string]*trackedProcess
+
+	// logDir is where engine output is written (logfile.go) -
+	// SPARKY_ENGINE_LOG_PATH, see docs/AGENT.md Configuration.
+	logDir string
 }
 
-// New constructs a Backend with no tracked processes.
-func New() *Backend {
-	return &Backend{processes: make(map[string]*trackedProcess)}
+// New constructs a Backend with no tracked processes, writing engine
+// output under logDir (created if it does not already exist).
+func New(logDir string) *Backend {
+	return &Backend{processes: make(map[string]*trackedProcess), logDir: logDir}
 }
 
 // Start execs spec.BinaryPath with spec.Args and tracks the resulting
@@ -83,26 +87,37 @@ func (b *Backend) Start(ctx context.Context, spec runtime.Spec) (string, error) 
 		return "", fmt.Errorf("instance %s already has a tracked process running", spec.InstanceID)
 	}
 
+	logs, err := newEngineLog(b.logDir, spec.InstanceID)
+	if err != nil {
+		return "", fmt.Errorf("open engine log for instance %s: %w", spec.InstanceID, err)
+	}
+
 	cmd := exec.Command(spec.BinaryPath, spec.Args...)
 	cmd.Env = append(os.Environ(), spec.Env...)
 	// Engine server output still reaches journald exactly as before
 	// (alongside the agent's own output) via os.Stdout/os.Stderr - logs
-	// additionally captures the same bytes into a bounded in-memory
-	// buffer (logbuffer.go) so Logs can return real diagnostic evidence
-	// for a launch-readiness failure without needing a separate log
-	// shipper or journalctl access from this process.
-	logs := newLogBuffer()
+	// additionally captures the same bytes to a durable, rotating file
+	// (logfile.go) so Capture/Logs can return real diagnostic evidence for
+	// a launch-readiness failure, or a later archive, without needing a
+	// separate log shipper or journalctl access from this process.
 	cmd.Stdout = io.MultiWriter(os.Stdout, logs)
 	cmd.Stderr = io.MultiWriter(os.Stderr, logs)
 
 	if err := cmd.Start(); err != nil {
+		logs.Close()
 		return "", fmt.Errorf("start %s: %w", spec.BinaryPath, err)
 	}
 
 	tp := &trackedProcess{cmd: cmd, done: make(chan struct{}), logs: logs}
 	b.processes[spec.InstanceID] = tp
 	go func() {
+		// cmd.Wait() also waits for the internal goroutines copying from
+		// the process's stdout/stderr pipes into cmd.Stdout/cmd.Stderr
+		// (our io.MultiWriter above) to finish, so every byte this
+		// process will ever produce has already reached logs by the time
+		// it returns - closing the file here can never race a late write.
 		tp.waitErr = cmd.Wait()
+		tp.logs.Close()
 		close(tp.done)
 	}()
 
@@ -162,43 +177,56 @@ func (b *Backend) ListManaged(ctx context.Context) ([]runtime.ManagedContainer, 
 	return nil, false, nil
 }
 
-// Remove drops the tracking record Halt left. Untracked is not an error.
+// Remove drops the tracking record Halt left and deletes instanceID's log
+// file(s) from disk - called only once the central app has confirmed
+// storing the archived copy (agent/connection's archive-then-remove
+// rule), so the durable copy already lives in Postgres before the node's
+// own copy is deleted. Untracked is not an error, and neither is having
+// no log file to delete.
 func (b *Backend) Remove(ctx context.Context, instanceID string) error {
 	b.mu.Lock()
 	delete(b.processes, instanceID)
 	b.mu.Unlock()
+	removeEngineLog(b.logDir, instanceID)
 	return nil
 }
 
-// Capture returns what instanceID's process has written, and how it ended -
-// see runtime.Backend.Capture. A bare-metal process has no container name or
-// OOM flag, and its output is only what the in-memory buffer still holds
-// (logBufferCapacity bytes, lost on an agent restart), so Truncated is set
-// when that buffer is full. The buffer is not line-aware, so when it has
-// wrapped, the partial first line is dropped.
+// Capture returns what instanceID's process has written, and how it
+// ended - see runtime.Backend.Capture. The log itself is read from disk
+// (logfile.go), so this answers for an instance this agent process still
+// has tracked (full detail: PID, running/exited, exit code) and, same as
+// the containers backend asking its daemon rather than its own memory,
+// for one it does not - a previous agent run's file is still there even
+// after a restart lost the map entry, just with no process state to
+// report (State "unknown", no PID, no exit code). Only when neither the
+// map nor a log file on disk has anything for instanceID is there truly
+// nothing to capture.
 func (b *Backend) Capture(ctx context.Context, instanceID string, lines int) (runtime.Capture, error) {
 	b.mu.Lock()
 	tp, exists := b.processes[instanceID]
 	b.mu.Unlock()
-	if !exists {
+
+	if !exists && !engineLogExists(b.logDir, instanceID) {
 		return runtime.Capture{}, runtime.ErrNothingToCapture
 	}
 
-	log, wrapped := tp.logs.snapshot()
-	if wrapped {
-		if i := strings.IndexByte(log, '\n'); i >= 0 {
-			log = log[i+1:]
-		}
+	log, truncated, err := readEngineLog(b.logDir, instanceID, lines)
+	if err != nil {
+		return runtime.Capture{}, fmt.Errorf("read log for instance %s: %w", instanceID, err)
 	}
-	log = lastLines(log, lines)
 
 	c := runtime.Capture{
-		ContainerID: fmt.Sprintf("%d", tp.cmd.Process.Pid),
-		State:       "running",
-		Log:         log,
-		LinesKept:   countLines(log),
-		Truncated:   wrapped,
+		State:     "unknown",
+		Log:       log,
+		LinesKept: countLines(log),
+		Truncated: truncated,
 	}
+	if !exists {
+		return c, nil
+	}
+
+	c.ContainerID = fmt.Sprintf("%d", tp.cmd.Process.Pid)
+	c.State = "running"
 	select {
 	case <-tp.done:
 		c.State = "exited"
@@ -303,21 +331,25 @@ func (b *Backend) IsRunning(ctx context.Context, instanceID string) (bool, error
 }
 
 // Logs returns instanceID's most recently captured combined stdout/stderr,
-// up to logBufferCapacity bytes - see runtime.Backend's own doc comment.
-// tailLines is accepted for interface parity with the containers backend
-// but unused here: logBuffer is a plain byte-capped ring, not line-aware,
-// since a bare-metal engine's own output has no framing this package can
-// safely split on (unlike Docker's multiplexed stream) - byte-capping
-// already keeps this bounded to a reasonable diagnostic size.
+// up to tailLines lines (0 or negative means all that is still held) -
+// see runtime.Backend's own doc comment. Only called for an instance this
+// same load_instance call just started (agent/connection's load-readiness
+// diagnostic path), so - unlike Capture - this deliberately still
+// requires a tracked process rather than also answering from a
+// previous run's file on disk; that case never arises here.
 func (b *Backend) Logs(ctx context.Context, instanceID string, tailLines int) (string, error) {
 	b.mu.Lock()
-	tp, exists := b.processes[instanceID]
+	_, exists := b.processes[instanceID]
 	b.mu.Unlock()
 
 	if !exists {
 		return "", fmt.Errorf("instance %s has no tracked process", instanceID)
 	}
-	return tp.logs.String(), nil
+	log, _, err := readEngineLog(b.logDir, instanceID, tailLines)
+	if err != nil {
+		return "", fmt.Errorf("read log for instance %s: %w", instanceID, err)
+	}
+	return log, nil
 }
 
 // stopProcess sends SIGTERM and waits up to grace for the process to exit

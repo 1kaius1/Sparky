@@ -12,7 +12,7 @@ import (
 )
 
 func TestStart_NoBinaryPath_FailsClearly(t *testing.T) {
-	b := New()
+	b := New(t.TempDir())
 
 	_, err := b.Start(context.Background(), runtime.Spec{InstanceID: "instance-1", EngineType: "llamacpp"})
 	if err == nil {
@@ -24,7 +24,7 @@ func TestStart_NoBinaryPath_FailsClearly(t *testing.T) {
 }
 
 func TestStart_Success_ThenStop(t *testing.T) {
-	b := New()
+	b := New(t.TempDir())
 
 	_, err := b.Start(context.Background(), runtime.Spec{
 		InstanceID: "instance-1",
@@ -48,7 +48,7 @@ func TestStart_Success_ThenStop(t *testing.T) {
 }
 
 func TestStart_DuplicateInstanceID_FailsClearly(t *testing.T) {
-	b := New()
+	b := New(t.TempDir())
 
 	if _, err := b.Start(context.Background(), runtime.Spec{
 		InstanceID: "instance-1",
@@ -73,7 +73,7 @@ func TestStart_DuplicateInstanceID_FailsClearly(t *testing.T) {
 // stopped. There is nothing to stop, and failing here would leave an
 // operator unable to unload (and so clear) an instance reported dead.
 func TestStop_UnknownInstanceID_IsNotAnError(t *testing.T) {
-	b := New()
+	b := New(t.TempDir())
 
 	if err := b.Stop(context.Background(), "no-such-instance"); err != nil {
 		t.Fatalf("Stop() error: %v, want nil for an instance with no tracked process", err)
@@ -81,7 +81,7 @@ func TestStop_UnknownInstanceID_IsNotAnError(t *testing.T) {
 }
 
 func TestStop_IgnoresSIGTERM_EscalatesToSIGKILL(t *testing.T) {
-	b := New()
+	b := New(t.TempDir())
 	restore := stopGracePeriodForTest(50 * time.Millisecond)
 	defer restore()
 
@@ -107,7 +107,7 @@ func TestStop_IgnoresSIGTERM_EscalatesToSIGKILL(t *testing.T) {
 }
 
 func TestShutdown_StopsAllTrackedProcesses(t *testing.T) {
-	b := New()
+	b := New(t.TempDir())
 
 	for _, id := range []string{"instance-1", "instance-2"} {
 		if _, err := b.Start(context.Background(), runtime.Spec{
@@ -132,7 +132,7 @@ func TestShutdown_StopsAllTrackedProcesses(t *testing.T) {
 }
 
 func TestShutdown_NoTrackedProcesses_ReturnsNil(t *testing.T) {
-	b := New()
+	b := New(t.TempDir())
 
 	if err := b.Shutdown(context.Background()); err != nil {
 		t.Errorf("Shutdown() error: %v, want nil", err)
@@ -140,7 +140,7 @@ func TestShutdown_NoTrackedProcesses_ReturnsNil(t *testing.T) {
 }
 
 func TestIsRunning_TrackedAndAlive_ReturnsTrue(t *testing.T) {
-	b := New()
+	b := New(t.TempDir())
 	if _, err := b.Start(context.Background(), runtime.Spec{
 		InstanceID: "instance-1",
 		BinaryPath: "/bin/sh",
@@ -160,7 +160,7 @@ func TestIsRunning_TrackedAndAlive_ReturnsTrue(t *testing.T) {
 }
 
 func TestIsRunning_NeverTracked_ReturnsFalse(t *testing.T) {
-	b := New()
+	b := New(t.TempDir())
 
 	running, err := b.IsRunning(context.Background(), "no-such-instance")
 	if err != nil {
@@ -172,7 +172,7 @@ func TestIsRunning_NeverTracked_ReturnsFalse(t *testing.T) {
 }
 
 func TestIsRunning_TrackedButExited_ReturnsFalseAndKeepsEntry(t *testing.T) {
-	b := New()
+	b := New(t.TempDir())
 	if _, err := b.Start(context.Background(), runtime.Spec{
 		InstanceID: "instance-1",
 		BinaryPath: "/bin/sh",
@@ -212,7 +212,7 @@ func TestIsRunning_TrackedButExited_ReturnsFalseAndKeepsEntry(t *testing.T) {
 }
 
 func TestLogs_CapturesStdoutAndStderr(t *testing.T) {
-	b := New()
+	b := New(t.TempDir())
 	if _, err := b.Start(context.Background(), runtime.Spec{
 		InstanceID: "instance-1",
 		BinaryPath: "/bin/sh",
@@ -241,7 +241,7 @@ func TestLogs_CapturesStdoutAndStderr(t *testing.T) {
 }
 
 func TestLogs_UnknownInstanceID_FailsClearly(t *testing.T) {
-	b := New()
+	b := New(t.TempDir())
 
 	_, err := b.Logs(context.Background(), "no-such-instance", 100)
 	if err == nil {
