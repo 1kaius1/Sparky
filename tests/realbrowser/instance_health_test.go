@@ -52,6 +52,7 @@ func TestInstanceHealth_DeadTransitionUpdatesProfilesLive(t *testing.T) {
 		RuntimeBackend:             db.RuntimeBackendBareMetal,
 		ModelStoragePath:           modelDir,
 		LlamaCPPBinaryPath:         fakeEngineBin,
+		EngineLogPath:              t.TempDir(),
 		HealthCheckIntervalSeconds: 2,
 	})
 	env.WaitForPageText("/nodes", `status-online`, 10*time.Second)

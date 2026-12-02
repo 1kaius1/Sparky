@@ -317,6 +317,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   from a new agent is simply ignored by an older server, which logs it.
 
 ### Fixed
+- Agent: a bare-metal engine's output is now a durable, rotating file
+  (`SPARKY_ENGINE_LOG_PATH`, default `/opt/sparky/serviceloop/engine-logs`)
+  instead of a 16 KiB in-memory ring that was lost on an agent restart. A
+  verbose engine could already silently lose its earliest output before an
+  Unload ever archived it; now the file survives a restart, and `Capture` can
+  read it even for an instance this agent process has lost track of. Rotates
+  to one retained predecessor at 64 MiB per segment, matching the size the
+  central app already accepts for an archived log's expanded content.
+  Resolves a Known Issue and the v1.0.0 "Bare-metal engine log retention"
+  milestone item; no server or UI change needed, since the existing
+  archive-before-remove/log-viewer machinery was already backend-agnostic.
+  Verified against a real agent process `SIGKILL`ed and replaced by a fresh
+  one, and a real archive-then-remove through the actual agent/server wire
+  protocol (see `PLANNING.md`'s 2026-12-01 Decisions Log entry); this also
+  caught and fixed a regression the change introduced in the `realbrowser`
+  test harness's bare-metal support (`tests/realbrowser/agent.go` now takes
+  an `EngineLogPath` option). `VERSION` bumped to `0.2.22`. Agent-only
+  change, no wire protocol change - the server is unaffected and there is
+  no upgrade-order requirement.
 - Security: a state-changing request whose `Content-Type` wasn't a recognized
   form (`application/x-www-form-urlencoded` or `multipart/form-data`) skipped
   CSRF validation entirely instead of failing it - a cross-site HTML form using

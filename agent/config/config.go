@@ -83,6 +83,15 @@ type Config struct {
 	// docker/podman nodes, which get engine software via container images,
 	// not this mechanism.
 	EngineInstallPath string
+
+	// EngineLogPath is the root directory agent/runtime/baremetal writes
+	// each instance's durable, rotating engine-output log file into -
+	// SPARKY_ENGINE_LOG_PATH, optional, defaulting to
+	// bareMetalDefaultEngineLogPath on a bare-metal node the same way
+	// EngineInstallPath does. Meaningless for docker/podman nodes, whose
+	// containers' output is held by the daemon's own log driver, not this
+	// mechanism.
+	EngineLogPath string
 }
 
 type required struct {
@@ -109,6 +118,13 @@ const defaultModelStoragePath = "/opt/sparky/serviceloop/models"
 // of defaultModelStoragePath under the same serviceloop-owned
 // /opt/sparky/serviceloop tree, for the same ProtectHome=true reasoning.
 const bareMetalDefaultEngineInstallPath = "/opt/sparky/serviceloop/engines"
+
+// bareMetalDefaultEngineLogPath is SPARKY_ENGINE_LOG_PATH's default when
+// RuntimeBackend is "bare-metal" and the variable is unset - a sibling of
+// defaultModelStoragePath/bareMetalDefaultEngineInstallPath under the same
+// serviceloop-owned /opt/sparky/serviceloop tree, for the same
+// ProtectHome=true reasoning.
+const bareMetalDefaultEngineLogPath = "/opt/sparky/serviceloop/engine-logs"
 
 // defaultInstanceStartupTimeoutSecs is SPARKY_INSTANCE_STARTUP_TIMEOUT_SECONDS'
 // own default (1800s = 30 minutes) - deliberately the same value as
@@ -152,6 +168,7 @@ func Load() (*Config, error) {
 		LlamaCPPBinaryPath:    os.Getenv("SPARKY_LLAMACPP_BINARY_PATH"),
 		VLLMBinaryPath:        os.Getenv("SPARKY_VLLM_BINARY_PATH"),
 		EngineInstallPath:     os.Getenv("SPARKY_ENGINE_INSTALL_PATH"),
+		EngineLogPath:         os.Getenv("SPARKY_ENGINE_LOG_PATH"),
 	}
 
 	fields := []required{
@@ -180,6 +197,9 @@ func Load() (*Config, error) {
 	}
 	if cfg.EngineInstallPath == "" && cfg.RuntimeBackend == "bare-metal" {
 		cfg.EngineInstallPath = bareMetalDefaultEngineInstallPath
+	}
+	if cfg.EngineLogPath == "" && cfg.RuntimeBackend == "bare-metal" {
+		cfg.EngineLogPath = bareMetalDefaultEngineLogPath
 	}
 
 	instanceStartupTimeoutSecs, err := getEnvDefaultInt("SPARKY_INSTANCE_STARTUP_TIMEOUT_SECONDS", defaultInstanceStartupTimeoutSecs)

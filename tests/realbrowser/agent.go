@@ -23,12 +23,22 @@ type AgentOptions struct {
 	ModelStoragePath           string
 	LlamaCPPBinaryPath         string
 	HealthCheckIntervalSeconds int
+
+	// EngineLogPath sets SPARKY_ENGINE_LOG_PATH (bare-metal only) - left
+	// unset, the agent falls back to its own real default
+	// (/opt/sparky/serviceloop/engine-logs), which does not exist and is
+	// not writable in a test environment, so any bare-metal test must set
+	// this to a t.TempDir()-based path.
+	EngineLogPath string
 }
 
 // StartAgent builds sparky-agent fresh from the current source tree and
 // runs it against env's server, torn down via t.Cleanup like every other
-// process this harness starts.
-func (e *Env) StartAgent(opts AgentOptions) {
+// process this harness starts. Returns the running *exec.Cmd so a test can
+// also kill it early (cmd.Process.Kill(), then cmd.Wait()) to simulate a
+// real agent crash and start a fresh one in its place - a genuine process
+// boundary, not just a second Go value in the same test binary.
+func (e *Env) StartAgent(opts AgentOptions) *exec.Cmd {
 	e.t.Helper()
 	agentBin := buildBinary(e.t, "github.com/1kaius1/Sparky/cmd/sparky-agent", "sparky-agent")
 
@@ -52,6 +62,9 @@ func (e *Env) StartAgent(opts AgentOptions) {
 	if opts.LlamaCPPBinaryPath != "" {
 		env = append(env, "SPARKY_LLAMACPP_BINARY_PATH="+opts.LlamaCPPBinaryPath)
 	}
+	if opts.EngineLogPath != "" {
+		env = append(env, "SPARKY_ENGINE_LOG_PATH="+opts.EngineLogPath)
+	}
 	if opts.HealthCheckIntervalSeconds > 0 {
 		env = append(env, "SPARKY_HEALTH_CHECK_INTERVAL_SECONDS="+strconv.Itoa(opts.HealthCheckIntervalSeconds))
 	}
@@ -59,4 +72,5 @@ func (e *Env) StartAgent(opts AgentOptions) {
 	cmd := exec.Command(agentBin)
 	cmd.Env = env
 	startTrackedCommand(e.t, cmd, "sparky-agent("+opts.NodeName+")")
+	return cmd
 }
