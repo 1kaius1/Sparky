@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Dev tooling: `scripts/bootstrap_dev_env.sh` installs `geckodriver` (signature-verified
+  against Mozilla's own release key, pinned by fingerprint - `firefox-geckodriver` is a
+  dead, transitional apt package on Debian/Ubuntu-family distros, including Linux Mint)
+  for the `-tags realbrowser` test suite, and the CUDA toolkit when the workstation has
+  a real NVIDIA GPU (skipped cleanly otherwise). Both idempotent, safe to re-run, like
+  every other step in that script.
 - Tests: a `-tags realbrowser` suite (`go test -tags realbrowser ./tests/realbrowser/...`,
   `docs/DEVELOPMENT.md`) drives a real headless Firefox (via `geckodriver`) against a
   real `sparky-server` built fresh and a disposable Postgres, committing the manual

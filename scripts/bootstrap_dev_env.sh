@@ -60,11 +60,11 @@ cleanup() {
 }
 trap cleanup EXIT
 
-step "OS packages (podman + rootless prerequisites, git, curl, jq)"
+step "OS packages (podman + rootless prerequisites, git, curl, jq, gnupg)"
 sudo apt-get update -qq
 sudo apt-get install -y --no-install-recommends \
     podman uidmap slirp4netns fuse-overlayfs dbus-user-session \
-    git curl ca-certificates jq
+    git curl ca-certificates jq gnupg
 ok "apt packages installed"
 
 step "rootless podman subuid/subgid ranges"
@@ -152,6 +152,78 @@ else
     ok "installed to $(go env GOPATH)/bin/nfpm"
 fi
 
+step "geckodriver (signature-verified, for tests/realbrowser - see docs/DEVELOPMENT.md)"
+geckodriver_dest="$HOME/.local/bin/geckodriver"
+if [ -x "$geckodriver_dest" ] && "$geckodriver_dest" --version >/dev/null 2>&1; then
+    ok "$geckodriver_dest already installed ($("$geckodriver_dest" --version | head -1))"
+else
+    # Mozilla's release-signing key. firefox-geckodriver is a dead,
+    # transitional apt package on Debian/Ubuntu-family distros (including
+    # Linux Mint) with no real binary, so this installs the official GitHub
+    # release directly - confirmed independently on keys.openpgp.org (which
+    # verifies email ownership before listing a UID) against the
+    # "Mozilla Software Releases <release@mozilla.com>" identity, and pinned
+    # here by fingerprint so a compromised or malicious keyserver response
+    # can never be silently trusted instead.
+    mozilla_release_key_fpr="14F26682D0916CDD81E37B6D61B7B526D98F0353"
+
+    gecko_release_json=$(curl -fsSL https://api.github.com/repos/mozilla/geckodriver/releases/latest)
+    gecko_version=$(echo "$gecko_release_json" | jq -r '.tag_name')
+    gecko_tarball_url=$(echo "$gecko_release_json" | jq -r '.assets[] | select(.name | test("linux64\\.tar\\.gz$")) | .browser_download_url')
+    gecko_sig_url="${gecko_tarball_url}.asc"
+
+    gecko_tmp=$(mktemp -d)
+    curl -fsSL "$gecko_tarball_url" -o "$gecko_tmp/geckodriver.tar.gz"
+    curl -fsSL "$gecko_sig_url" -o "$gecko_tmp/geckodriver.tar.gz.asc"
+
+    gnupg_home=$(mktemp -d)
+    curl -fsSL "https://keys.openpgp.org/vks/v1/by-fingerprint/${mozilla_release_key_fpr}" \
+        -o "$gnupg_home/mozilla-release-key.asc"
+    GNUPGHOME="$gnupg_home" gpg --batch --import "$gnupg_home/mozilla-release-key.asc" >/dev/null 2>&1
+
+    imported_fpr=$(GNUPGHOME="$gnupg_home" gpg --with-colons --fingerprint 2>/dev/null \
+        | awk -F: '/^fpr:/ { print $10; exit }')
+    if [ "$imported_fpr" != "$mozilla_release_key_fpr" ]; then
+        echo "bootstrap_dev_env.sh: fetched geckodriver signing key fingerprint (${imported_fpr:-none}) does not match the pinned one (${mozilla_release_key_fpr}) - refusing to trust it" >&2
+        rm -rf "$gnupg_home" "$gecko_tmp"
+        exit 1
+    fi
+
+    gpg_verify_output=$(GNUPGHOME="$gnupg_home" gpg --verify "$gecko_tmp/geckodriver.tar.gz.asc" "$gecko_tmp/geckodriver.tar.gz" 2>&1) || true
+    if ! echo "$gpg_verify_output" | grep -q 'Good signature from "Mozilla Software Releases <release@mozilla.com>"'; then
+        echo "bootstrap_dev_env.sh: geckodriver ${gecko_version} signature did not verify against Mozilla's release key:" >&2
+        echo "$gpg_verify_output" >&2
+        rm -rf "$gnupg_home" "$gecko_tmp"
+        exit 1
+    fi
+    if echo "$gpg_verify_output" | grep -qi 'revoked'; then
+        echo "    WARNING: the key that signed geckodriver ${gecko_version} has since been revoked" >&2
+        echo "    by Mozilla (checked at verification time, not when the release was made). The" >&2
+        echo "    signature is still cryptographically valid for this exact file, but this is" >&2
+        echo "    worth a second look - check whether a newer geckodriver release exists, signed" >&2
+        echo "    by Mozilla's current key, before relying on this one." >&2
+    fi
+    rm -rf "$gnupg_home"
+
+    tar -xzf "$gecko_tmp/geckodriver.tar.gz" -C "$gecko_tmp"
+    mkdir -p "$HOME/.local/bin"
+    install -m 0755 "$gecko_tmp/geckodriver" "$geckodriver_dest"
+    rm -rf "$gecko_tmp"
+    ok "installed ${gecko_version} to $geckodriver_dest ($("$geckodriver_dest" --version | head -1))"
+fi
+
+step "CUDA toolkit (only when an NVIDIA GPU is present)"
+if command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi >/dev/null 2>&1; then
+    if command -v nvcc >/dev/null 2>&1; then
+        ok "$(nvcc --version | tail -1)"
+    else
+        sudo apt-get install -y nvidia-cuda-toolkit
+        ok "installed: $(nvcc --version | tail -1)"
+    fi
+else
+    ok "no NVIDIA GPU detected (nvidia-smi missing or failed) - skipping CUDA toolkit"
+fi
+
 step "full repo build (go build ./...)"
 go build ./...
 ok "builds clean"
@@ -191,7 +263,13 @@ DATABASE_URL="$DB_URL" go test ./...
 ok "full test suite (unit + DATABASE_URL-gated integration tests) passes"
 
 step "environment ready"
-echo "    Go:      $(go version)"
-echo "    migrate: $(migrate -version 2>&1)"
-echo "    nfpm:    $(nfpm --version 2>&1 | grep GitVersion)"
-echo "    podman:  $(podman --version)"
+echo "    Go:          $(go version)"
+echo "    migrate:     $(migrate -version 2>&1)"
+echo "    nfpm:        $(nfpm --version 2>&1 | grep GitVersion)"
+echo "    podman:      $(podman --version)"
+echo "    geckodriver: $("$geckodriver_dest" --version 2>&1 | head -1)"
+if command -v nvcc >/dev/null 2>&1; then
+    echo "    nvcc:        $(nvcc --version | tail -1)"
+else
+    echo "    nvcc:        not installed (no NVIDIA GPU detected)"
+fi
