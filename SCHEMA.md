@@ -881,10 +881,10 @@ Current-state answer to "which engine binary versions are installed on this node
 right now" - the same shape as Node model inventory but for engine software, with one
 structural difference: multiple versions of the same engine are expected to coexist
 side by side on a node by design, not a transient state, so a newer provisioning run
-never deletes an older version's row. This is deliberate - it is what lets a future
-Model profile pin a specific engine version, so two otherwise-identical profiles can
-run against two different engine versions for direct comparison (not yet built - see
-`PLANNING.md`'s engine-version-pinning follow-up item).
+never deletes an older version's row. This is deliberate - it is what lets a Model
+profile pin a specific engine version (Model profiles' `engine_version`), so two
+otherwise-identical profiles can run against two different engine versions for direct
+comparison.
 
 | Field | Type | Notes |
 |---|---|---|
