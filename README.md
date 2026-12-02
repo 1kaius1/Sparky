@@ -34,6 +34,13 @@ provisioning from GitHub Releases and per-profile engine version pinning are als
 done. v0.2.0's only remaining item is the same Podman/CDI full-stack validation
 v0.1.0 is waiting on, once that second machine is online.
 
+**Since then, toward 1.0.0:** an in-app alerts inbox, application groups mapped
+to AD groups, stale container monitoring with a scheduler and a cleanup page,
+email delivery through an SMTP relay, a container log archive with a live log
+viewer, durable bare-metal engine logs, and per-profile environment variables
+and container options. Entra ID sign-in is partly built (a client, a fake tenant
+and a verification probe) but not yet wired into the server.
+
 See `PLANNING.md` for the full milestone breakdown, decisions log, and what's
 next.
 
@@ -42,10 +49,10 @@ next.
 ## What It Does
 
 - Load, configure, and monitor LLM inference engines - vLLM and llama.cpp-style
-  partial-GPU-offload engines today, with Aphrodite support planned - via saved,
-  reusable profiles
-- Authenticate against on-prem Active Directory (with an Entra ID / OIDC migration
-  path built in), with a login gate separate from four internal permission tiers:
+  partial-GPU-offload engines today (Aphrodite is deferred until after 1.0.0) -
+  via saved, reusable profiles
+- Authenticate against on-prem Active Directory (Entra ID sign-in is planned for
+  1.0.0), with a login gate separate from four internal permission tiers:
   Read-only, Developer, PowerDev, and Admin - plus an isolated SuperAdmin break-glass
   account for recovery when AD itself is unavailable
 - Run inference engines inside a Docker/Podman container with CDI GPU passthrough,
