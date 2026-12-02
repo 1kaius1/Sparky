@@ -638,9 +638,8 @@ $SPARKY_ENGINE_INSTALL_PATH/
 ```
 
 Multiple versions coexist on disk by design, not as a transient state - this is what
-lets a future Model profile pin a specific engine version for side-by-side comparison
-against another (not yet built - see `PLANNING.md`'s deferred `engine_version`
-follow-up item). `SPARKY_LLAMACPP_BINARY_PATH`/`SPARKY_VLLM_BINARY_PATH` semantics
+lets a Model profile pin a specific engine version for side-by-side comparison
+against another (see Per-profile pinned versions below). `SPARKY_LLAMACPP_BINARY_PATH`/`SPARKY_VLLM_BINARY_PATH` semantics
 are unchanged by any of this - still a static, operator-set path to one executable,
 per docs/AGENT.md Configuration above. The one-time setup step after a version is
 first provisioned: point `SPARKY_LLAMACPP_BINARY_PATH` at
