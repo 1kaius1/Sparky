@@ -136,6 +136,11 @@ type fakeProfileEditor struct {
 	created   []profiles.CreateParams
 	updated   []profiles.UpdateParams
 	deletedID string
+
+	canSetImage    bool
+	canSetImageErr error
+	defaultImage   string
+	defaultImgErr  error
 }
 
 func (f *fakeProfileEditor) CreateProfile(_ context.Context, _ rbac.Actor, params profiles.CreateParams) (*db.Profile, error) {
@@ -167,6 +172,14 @@ func (f *fakeProfileEditor) DeleteProfile(_ context.Context, _ rbac.Actor, id st
 	}
 	f.deletedID = id
 	return nil
+}
+
+func (f *fakeProfileEditor) CanSetProfileImage(context.Context, rbac.Actor) (bool, error) {
+	return f.canSetImage, f.canSetImageErr
+}
+
+func (f *fakeProfileEditor) DefaultImageFor(db.ProfileEngineType) (string, error) {
+	return f.defaultImage, f.defaultImgErr
 }
 
 // fakeInstanceLister implements instanceLister for tests.
@@ -491,6 +504,36 @@ func (f *fakeUserElevator) ElevateTier(_ context.Context, actor rbac.Actor, targ
 	return nil
 }
 
+// fakeCapabilityGranter implements capabilityGranter for tests.
+type fakeCapabilityGranter struct {
+	grants  map[string]map[db.Capability]bool
+	listErr error
+	setErr  error
+
+	setCalls []setCapabilityGrantsCall
+}
+
+type setCapabilityGrantsCall struct {
+	actor        rbac.Actor
+	targetUserID string
+	granted      map[db.Capability]bool
+}
+
+func (f *fakeCapabilityGranter) ListCapabilityGrants(context.Context, rbac.Actor) (map[string]map[db.Capability]bool, error) {
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
+	return f.grants, nil
+}
+
+func (f *fakeCapabilityGranter) SetCapabilityGrants(_ context.Context, actor rbac.Actor, targetUserID string, granted map[db.Capability]bool) error {
+	if f.setErr != nil {
+		return f.setErr
+	}
+	f.setCalls = append(f.setCalls, setCapabilityGrantsCall{actor, targetUserID, granted})
+	return nil
+}
+
 // fakeLocalAccountManager implements localAccountManager for tests.
 type fakeLocalAccountManager struct {
 	createErr error
@@ -719,6 +762,17 @@ func newTestDashboardAPIWithRoster(t *testing.T, nodes *fakeNodeLister, profiles
 	return newTestDashboardAPIWithSettings(t, nodes, profiles, instances, transfers, users, auditLog, roster, &fakeSettingsViewer{})
 }
 
+// newTestDashboardAPIWithRosterAndCapabilities adds control over
+// capabilityGranter (the Users & permissions page's capability
+// grant/revoke form) on top of newTestDashboardAPIWithRoster's
+// parameters - kept separate rather than widening that function's own
+// signature, same reasoning as newTestDashboardAPIWithRoster's own doc
+// comment.
+func newTestDashboardAPIWithRosterAndCapabilities(t *testing.T, nodes *fakeNodeLister, profiles *fakeProfileLister, instances *fakeInstanceLister, transfers *fakeTransferLister, users *fakeUserLister, auditLog *fakeAuditLister, roster *fakeUserRoster, capabilities *fakeCapabilityGranter) *API {
+	t.Helper()
+	return newTestDashboardAPIWithCapabilities(t, nodes, &fakeNodeRegistrar{}, profiles, &fakeProfileEditor{}, instances, &fakeInstanceLauncher{}, transfers, users, auditLog, roster, &fakeUserElevator{}, capabilities, &fakeSettingsViewer{}, &fakeMetricsLister{}, events.NewBroker(), &fakeEngineProvisioner{}, &fakeEngineTransferLister{}, &fakeEngineInventoryLister{}, &fakeInventoryLister{})
+}
+
 // newTestDashboardAPIWithSettings is the innermost test constructor,
 // adding control over settingsViewer (the Settings page's RBAC-gated
 // config read) on top of newTestDashboardAPIWithRoster's parameters -
@@ -818,10 +872,20 @@ func newTestDashboardAPIWithEngineTransfers(t *testing.T, nodeList *fakeNodeList
 // function's own doc comment.
 func newTestDashboardAPIWithInventory(t *testing.T, nodeList *fakeNodeLister, registrar *fakeNodeRegistrar, profileList *fakeProfileLister, profileEditorFake *fakeProfileEditor, instances *fakeInstanceLister, launcher *fakeInstanceLauncher, transfers *fakeTransferLister, users *fakeUserLister, auditLog *fakeAuditLister, roster *fakeUserRoster, elevator *fakeUserElevator, settingsSvc *fakeSettingsViewer, metricsSvc *fakeMetricsLister, eventsSrc *events.Broker, engineProvisionerFake *fakeEngineProvisioner, engineTransfersFake *fakeEngineTransferLister, engineInventoryFake *fakeEngineInventoryLister, inventoryFake *fakeInventoryLister) *API {
 	t.Helper()
+	return newTestDashboardAPIWithCapabilities(t, nodeList, registrar, profileList, profileEditorFake, instances, launcher, transfers, users, auditLog, roster, elevator, &fakeCapabilityGranter{}, settingsSvc, metricsSvc, eventsSrc, engineProvisionerFake, engineTransfersFake, engineInventoryFake, inventoryFake)
+}
+
+// newTestDashboardAPIWithCapabilities is the innermost test constructor,
+// adding control over capabilityGranter (the Users & permissions page's
+// capability grant/revoke form) on top of
+// newTestDashboardAPIWithInventory's parameters - same "kept separate"
+// reasoning as that function's own doc comment.
+func newTestDashboardAPIWithCapabilities(t *testing.T, nodeList *fakeNodeLister, registrar *fakeNodeRegistrar, profileList *fakeProfileLister, profileEditorFake *fakeProfileEditor, instances *fakeInstanceLister, launcher *fakeInstanceLauncher, transfers *fakeTransferLister, users *fakeUserLister, auditLog *fakeAuditLister, roster *fakeUserRoster, elevator *fakeUserElevator, capabilities *fakeCapabilityGranter, settingsSvc *fakeSettingsViewer, metricsSvc *fakeMetricsLister, eventsSrc *events.Broker, engineProvisionerFake *fakeEngineProvisioner, engineTransfersFake *fakeEngineTransferLister, engineInventoryFake *fakeEngineInventoryLister, inventoryFake *fakeInventoryLister) *API {
+	t.Helper()
 	svc := NewLoginService(&fakeIdentityProvider{}, newFakeUserStore(), testSessionSecret)
 	localSvc := NewLocalLoginService(newFakeUserStore(), testSessionSecret)
 	breakGlassSvc := NewBreakGlassLoginService(newFakeBreakGlassStore(), testSessionSecret)
-	api, err := New(svc, localSvc, breakGlassSvc, newConfiguredFakeBreakGlassStore(), "", testBreakGlassLoginPath, testAuthRateLimitMaxAttempts, testAuthRateLimitWindow, testAuthRecheckInterval, testSessionSecret, nil, nodeList, registrar, profileList, profileEditorFake, instances, launcher, transfers, &fakeTransferInitiator{}, users, auditLog, roster, elevator, &fakeLocalAccountManager{}, &fakeSelfAccountManager{}, settingsSvc, &fakeThemeSettingsReader{}, metricsSvc, eventsSrc, engineProvisionerFake, engineTransfersFake, engineInventoryFake, inventoryFake, &fakeSizeEstimator{}, &fakeContainerLogs{}, &fakeAlerts{}, &fakeGroups{}, &fakeSchedule{}, &fakeStale{}, &fakeEmail{}, testLogger())
+	api, err := New(svc, localSvc, breakGlassSvc, newConfiguredFakeBreakGlassStore(), "", testBreakGlassLoginPath, testAuthRateLimitMaxAttempts, testAuthRateLimitWindow, testAuthRecheckInterval, testSessionSecret, nil, nodeList, registrar, profileList, profileEditorFake, instances, launcher, transfers, &fakeTransferInitiator{}, users, auditLog, roster, elevator, capabilities, &fakeLocalAccountManager{}, &fakeSelfAccountManager{}, settingsSvc, &fakeThemeSettingsReader{}, metricsSvc, eventsSrc, engineProvisionerFake, engineTransfersFake, engineInventoryFake, inventoryFake, &fakeSizeEstimator{}, &fakeContainerLogs{}, &fakeAlerts{}, &fakeGroups{}, &fakeSchedule{}, &fakeStale{}, &fakeEmail{}, testLogger())
 	if err != nil {
 		t.Fatalf("New() error: %v", err)
 	}
@@ -1607,6 +1671,130 @@ func TestHandleUsers_HXRequest_ReturnsPartialOnly(t *testing.T) {
 	}
 	if !strings.Contains(body, "Jane Admin") {
 		t.Errorf("response does not mention the roster's own user: %s", body)
+	}
+}
+
+func TestHandleUsers_Capabilities_PowerDevRowShowsCheckboxesReflectingGrantState(t *testing.T) {
+	viewer := newFakeUserLister()
+	viewer.byID["admin-1"] = &db.User{ID: "admin-1", Tier: db.TierAdmin}
+	roster := &fakeUserRoster{users: []*db.User{
+		{ID: "admin-1", DisplayName: "Jane Admin", Tier: db.TierAdmin},
+		{ID: "pd-1", DisplayName: "Sam PowerDev", Tier: db.TierPowerDev},
+	}}
+	capabilities := &fakeCapabilityGranter{grants: map[string]map[db.Capability]bool{
+		"pd-1": {db.CapabilityManageProfileImage: true},
+	}}
+	api := newTestDashboardAPIWithRosterAndCapabilities(t, &fakeNodeLister{}, &fakeProfileLister{}, &fakeInstanceLister{}, &fakeTransferLister{}, viewer, &fakeAuditLister{}, roster, capabilities)
+
+	req := newAuthenticatedRequest(t, http.MethodGet, "/users", "admin-1")
+	rec := httptest.NewRecorder()
+	api.Router().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d (body: %s)", rec.Code, http.StatusOK, rec.Body.String())
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, `value="manage_profile_image" checked`) {
+		t.Errorf("response does not show manage_profile_image checked for pd-1: %s", body)
+	}
+	if !strings.Contains(body, `value="manage_model_store"`) || strings.Contains(body, `value="manage_model_store" checked`) {
+		t.Errorf("response should offer manage_model_store unchecked for pd-1: %s", body)
+	}
+	if !strings.Contains(body, "all capabilities (implicit)") {
+		t.Errorf("response does not show Jane Admin's capabilities as implicit: %s", body)
+	}
+}
+
+func TestHandleUsers_Capabilities_ListFailureStillRendersRoster(t *testing.T) {
+	viewer := newFakeUserLister()
+	viewer.byID["admin-1"] = &db.User{ID: "admin-1", Tier: db.TierAdmin}
+	roster := &fakeUserRoster{users: []*db.User{{ID: "pd-1", DisplayName: "Sam PowerDev", Tier: db.TierPowerDev}}}
+	capabilities := &fakeCapabilityGranter{listErr: errors.New("database unreachable")}
+	api := newTestDashboardAPIWithRosterAndCapabilities(t, &fakeNodeLister{}, &fakeProfileLister{}, &fakeInstanceLister{}, &fakeTransferLister{}, viewer, &fakeAuditLister{}, roster, capabilities)
+
+	req := newAuthenticatedRequest(t, http.MethodGet, "/users", "admin-1")
+	rec := httptest.NewRecorder()
+	api.Router().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d - a capability grant list failure should not fail the whole page", rec.Code, http.StatusOK)
+	}
+	if !strings.Contains(rec.Body.String(), "Sam PowerDev") {
+		t.Errorf("response does not show the roster despite the capability-list failure: %s", rec.Body.String())
+	}
+}
+
+func TestHandleSetCapabilityGrant_Success(t *testing.T) {
+	viewer := newFakeUserLister()
+	viewer.byID["admin-1"] = &db.User{ID: "admin-1", Tier: db.TierAdmin}
+	capabilities := &fakeCapabilityGranter{}
+	api := newTestDashboardAPIWithRosterAndCapabilities(t, &fakeNodeLister{}, &fakeProfileLister{}, &fakeInstanceLister{}, &fakeTransferLister{}, viewer, &fakeAuditLister{}, &fakeUserRoster{}, capabilities)
+
+	req := newAuthenticatedFormRequest(t, "/users/pd-1/capabilities", "admin-1", url.Values{"capabilities": {"manage_profile_image"}})
+	rec := httptest.NewRecorder()
+	api.Router().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("status = %d, want %d (body: %s)", rec.Code, http.StatusNoContent, rec.Body.String())
+	}
+	if loc := rec.Header().Get("HX-Redirect"); loc != "/users" {
+		t.Errorf("HX-Redirect = %q, want %q", loc, "/users")
+	}
+	if len(capabilities.setCalls) != 1 {
+		t.Fatalf("SetCapabilityGrants called %d times, want 1", len(capabilities.setCalls))
+	}
+	call := capabilities.setCalls[0]
+	if call.targetUserID != "pd-1" {
+		t.Errorf("targetUserID = %q, want %q", call.targetUserID, "pd-1")
+	}
+	if !call.granted[db.CapabilityManageProfileImage] {
+		t.Error("manage_profile_image should be submitted as granted")
+	}
+	if call.granted[db.CapabilityManageModelStore] {
+		t.Error("manage_model_store should be submitted as not granted (its checkbox was absent)")
+	}
+}
+
+func TestHandleSetCapabilityGrant_Forbidden(t *testing.T) {
+	viewer := newFakeUserLister()
+	viewer.byID["pd-1"] = &db.User{ID: "pd-1", Tier: db.TierPowerDev}
+	capabilities := &fakeCapabilityGranter{setErr: rbac.ErrNotPermitted}
+	api := newTestDashboardAPIWithRosterAndCapabilities(t, &fakeNodeLister{}, &fakeProfileLister{}, &fakeInstanceLister{}, &fakeTransferLister{}, viewer, &fakeAuditLister{}, &fakeUserRoster{}, capabilities)
+
+	req := newAuthenticatedFormRequest(t, "/users/target-1/capabilities", "pd-1", url.Values{"capabilities": {"manage_profile_image"}})
+	rec := httptest.NewRecorder()
+	api.Router().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusForbidden {
+		t.Errorf("status = %d, want %d", rec.Code, http.StatusForbidden)
+	}
+}
+
+func TestHandleSetCapabilityGrant_GenericFailure(t *testing.T) {
+	viewer := newFakeUserLister()
+	viewer.byID["admin-1"] = &db.User{ID: "admin-1", Tier: db.TierAdmin}
+	capabilities := &fakeCapabilityGranter{setErr: errors.New("database unreachable")}
+	api := newTestDashboardAPIWithRosterAndCapabilities(t, &fakeNodeLister{}, &fakeProfileLister{}, &fakeInstanceLister{}, &fakeTransferLister{}, viewer, &fakeAuditLister{}, &fakeUserRoster{}, capabilities)
+
+	req := newAuthenticatedFormRequest(t, "/users/target-1/capabilities", "admin-1", url.Values{"capabilities": {"manage_profile_image"}})
+	rec := httptest.NewRecorder()
+	api.Router().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusInternalServerError {
+		t.Errorf("status = %d, want %d", rec.Code, http.StatusInternalServerError)
+	}
+}
+
+func TestHandleSetCapabilityGrant_Unauthenticated(t *testing.T) {
+	api := newTestDashboardAPI(t, &fakeNodeLister{}, &fakeProfileLister{}, &fakeInstanceLister{}, &fakeTransferLister{})
+
+	req := httptest.NewRequest(http.MethodPost, "/users/target-1/capabilities", strings.NewReader("capabilities=manage_profile_image"))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec := httptest.NewRecorder()
+	api.Router().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusFound {
+		t.Errorf("status = %d, want %d", rec.Code, http.StatusFound)
 	}
 }
 

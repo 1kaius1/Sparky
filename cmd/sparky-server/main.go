@@ -146,7 +146,7 @@ func main() {
 	// Constructed ahead of profileService, which depends on it (the
 	// Inventory-driven picker's presence check).
 	inventoryService := inventory.NewService(inventoryRepo, profileRepo, overrideRepo, agentRegistry, auditRecorder, logger)
-	profileService := profiles.NewService(profileRepo, nodeRepo, inventoryService, engineRegistry, auditRecorder)
+	profileService := profiles.NewService(profileRepo, nodeRepo, inventoryService, engineRegistry, overrideRepo, auditRecorder)
 	// lifecycleService backs both the Model profiles page's unguarded
 	// ListInstances read and, as of Dashboard UI Phase 11, the Load/Unload
 	// controls' own writes (LoadInstance/UnloadInstance) - same
@@ -219,7 +219,7 @@ func main() {
 	// passed twice below, once per narrow interface httpapi expects
 	// (userRoster, userElevator), since both were already this Service's
 	// job before either had an HTTP caller.
-	rbacService := rbac.NewService(users, auditRecorder, logger)
+	rbacService := rbac.NewService(users, overrideRepo, auditRecorder, logger)
 
 	// themeSettingsRepo is passed to settingsService below (folded into the
 	// Admin-gated write path, internal/settings.Service.UpdateDefaultTheme)
@@ -309,7 +309,7 @@ func main() {
 	// breakGlass is also the Setup Check's completeness signal - see
 	// setup.go and internal/httpapi's setupGate.
 	api, err := httpapi.New(loginService, localLoginService, breakGlassLoginService, breakGlass, cfg.BreakGlassAllowedIPs, cfg.BreakGlassLoginPath, cfg.AuthRateLimitMaxAttempts, time.Duration(cfg.AuthRateLimitWindowSecs)*time.Second, time.Duration(cfg.AuthRecheckIntervalSecs)*time.Second, cfg.SessionSecret, agentConnHandler,
-		nodeService, nodeService, profileService, profileService, lifecycleService, lifecycleService, transferService, transferService, users, auditRecorder, rbacService, rbacService, rbacService, rbacService, settingsService, themeSettingsRepo, metricsService, eventsBroker, engineProvisionService, engineProvisionService, engineProvisionService, inventoryService, modelsource.New(), containerLogService, alertService, groupService, scheduleService, staleContainerService, emailService, logger)
+		nodeService, nodeService, profileService, profileService, lifecycleService, lifecycleService, transferService, transferService, users, auditRecorder, rbacService, rbacService, rbacService, rbacService, rbacService, settingsService, themeSettingsRepo, metricsService, eventsBroker, engineProvisionService, engineProvisionService, engineProvisionService, inventoryService, modelsource.New(), containerLogService, alertService, groupService, scheduleService, staleContainerService, emailService, logger)
 	if err != nil {
 		logger.Fatalf("httpapi: %v", err)
 	}

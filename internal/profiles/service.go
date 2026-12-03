@@ -51,6 +51,14 @@ type adapterRegistry interface {
 	Adapter(engineType db.ProfileEngineType) (engines.Adapter, error)
 }
 
+// overrideStore is the subset of *db.PermissionOverrideRepository this
+// package needs, to resolve rbac.CanFreeTypeProfileImage's hasOverride
+// argument for a PowerDev actor - same pattern as
+// internal/transfers/service.go's own overrideStore.
+type overrideStore interface {
+	Get(ctx context.Context, userID string, capability db.Capability) (*db.PermissionOverride, error)
+}
+
 // auditRecorder is the subset of *audit.Recorder this package needs -
 // same pattern as internal/nodes' auditRecorder.
 type auditRecorder interface {
@@ -68,12 +76,59 @@ type Service struct {
 	nodes     nodeLookup
 	inventory inventoryLookup
 	adapters  adapterRegistry
+	overrides overrideStore
 	audit     auditRecorder
 }
 
 // NewService constructs a Service.
-func NewService(profiles profileStore, nodes nodeLookup, inventory inventoryLookup, adapters adapterRegistry, audit auditRecorder) *Service {
-	return &Service{profiles: profiles, nodes: nodes, inventory: inventory, adapters: adapters, audit: audit}
+func NewService(profiles profileStore, nodes nodeLookup, inventory inventoryLookup, adapters adapterRegistry, overrides overrideStore, audit auditRecorder) *Service {
+	return &Service{profiles: profiles, nodes: nodes, inventory: inventory, adapters: adapters, overrides: overrides, audit: audit}
+}
+
+// canFreeTypeImage resolves rbac.CanFreeTypeProfileImage's hasOverride
+// argument, looking up actor's permission override only when it could
+// possibly matter - Admin/SuperAdmin already have the capability
+// implicitly and every tier other than PowerDev never has it, regardless
+// of hasOverride, so there's no reason to query the overrides table for
+// them - same pattern as internal/transfers.Service.canManageModelStore.
+func (s *Service) canFreeTypeImage(ctx context.Context, actor rbac.Actor) (bool, error) {
+	hasOverride := false
+	if !actor.IsSuperAdmin && actor.Tier == db.TierPowerDev {
+		_, err := s.overrides.Get(ctx, actor.UserID, db.CapabilityManageProfileImage)
+		switch {
+		case err == nil:
+			hasOverride = true
+		case errors.Is(err, db.ErrPermissionOverrideNotFound):
+			// No grant - hasOverride stays false.
+		default:
+			return false, fmt.Errorf("check manage_profile_image override: %w", err)
+		}
+	}
+	return rbac.CanFreeTypeProfileImage(actor, hasOverride), nil
+}
+
+// CanSetProfileImage reports whether actor is currently permitted to set a
+// custom container image on a profile - exported so internal/httpapi can
+// decide whether to render the image field as editable or read-only, same
+// non-security-boundary reasoning as CanInitiateTransfer
+// (internal/transfers). The real enforcement is still resolve's own
+// canFreeTypeImage check; this exists only because that check needs an
+// overrides-table lookup for a PowerDev actor, which httpapi has no direct
+// access to (CLAUDE.md: never bypass the repository layer).
+func (s *Service) CanSetProfileImage(ctx context.Context, actor rbac.Actor) (bool, error) {
+	return s.canFreeTypeImage(ctx, actor)
+}
+
+// DefaultImageFor returns engineType's own default container image - a
+// thin passthrough to the adapter's own DefaultImage, exported so
+// internal/httpapi can show it on the profile form in place of a
+// read-only image field's actual value.
+func (s *Service) DefaultImageFor(engineType db.ProfileEngineType) (string, error) {
+	adapter, err := s.adapters.Adapter(engineType)
+	if err != nil {
+		return "", fmt.Errorf("%w: %v", ErrInvalidProfile, err)
+	}
+	return adapter.DefaultImage(), nil
 }
 
 // resolve validates fields, looks up the engine adapter for EngineType
@@ -143,6 +198,22 @@ func (s *Service) resolve(ctx context.Context, actor rbac.Actor, f Fields, exist
 		return resolved{}, fmt.Errorf("%w: container options do not apply to a bare-metal node, which runs the engine as a plain process; clear them (environment variables still apply)", ErrInvalidProfile)
 	}
 
+	canImage, err := s.canFreeTypeImage(ctx, actor)
+	if err != nil {
+		return resolved{}, fmt.Errorf("check manage_profile_image override: %w", err)
+	}
+	image := f.Image
+	if !canImage {
+		var kept *string
+		if existing != nil {
+			kept = existing.Image
+		}
+		if image != nil && (kept == nil || *image != *kept) {
+			return resolved{}, fmt.Errorf("%w: only an Admin or a PowerDev granted the manage_profile_image capability can set a custom container image", ErrInvalidProfile)
+		}
+		image = kept
+	}
+
 	entry, err := s.inventory.Get(ctx, f.TargetNodeID, f.ModelRef, f.Quantization, f.Format)
 	if err != nil {
 		if errors.Is(err, db.ErrNodeModelInventoryNotFound) {
@@ -168,6 +239,7 @@ func (s *Service) resolve(ctx context.Context, actor rbac.Actor, f Fields, exist
 		containerOptions:         optsJSON,
 		envNames:                 envNames(env),
 		options:                  opts,
+		image:                    image,
 	}, nil
 }
 
@@ -176,6 +248,11 @@ type resolved struct {
 	requiresFullGPUResidency bool
 	// env and containerOptions are the normalized JSON to store.
 	env, containerOptions json.RawMessage
+	// image is the normalized container image to store - f.Image as
+	// submitted when actor may free-type one (rbac.CanFreeTypeProfileImage),
+	// or the kept existing/unset value otherwise. Never read from Fields
+	// directly after resolve returns - see CreateProfile/UpdateProfile.
+	image *string
 	// envNames and options are for the audit record: variable names only,
 	// never their values, since a value may be a credential and audit entries
 	// are forwarded to outside systems.
@@ -234,7 +311,7 @@ func (s *Service) CreateProfile(ctx context.Context, actor rbac.Actor, params Cr
 	}
 
 	p, err := s.profiles.Create(ctx, params.Name, params.ModelRef, params.EngineType, params.EngineParams, res.env, res.containerOptions,
-		res.requiresFullGPUResidency, params.RequiredMemoryGB, params.EngineVersion, params.Quantization, params.Format, params.Image, params.TargetNodeID, params.Port, createdBy)
+		res.requiresFullGPUResidency, params.RequiredMemoryGB, params.EngineVersion, params.Quantization, params.Format, res.image, params.TargetNodeID, params.Port, createdBy)
 	if err != nil {
 		if errors.Is(err, db.ErrProfileNameTaken) {
 			return nil, nameTakenError(params.Name)
@@ -281,7 +358,7 @@ func (s *Service) UpdateProfile(ctx context.Context, actor rbac.Actor, params Up
 	}
 
 	p, err := s.profiles.Update(ctx, params.ID, params.Name, params.ModelRef, params.EngineType, params.EngineParams, res.env, res.containerOptions,
-		res.requiresFullGPUResidency, params.RequiredMemoryGB, params.EngineVersion, params.Quantization, params.Format, params.Image, params.TargetNodeID, params.Port, updatedBy)
+		res.requiresFullGPUResidency, params.RequiredMemoryGB, params.EngineVersion, params.Quantization, params.Format, res.image, params.TargetNodeID, params.Port, updatedBy)
 	if err != nil {
 		if errors.Is(err, db.ErrProfileNotFound) {
 			return nil, err

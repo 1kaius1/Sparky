@@ -31,6 +31,9 @@ type vllmAdapter struct{}
 // profiles.
 func (vllmAdapter) RequiresFullGPUResidency() bool { return true }
 
+// DefaultImage returns vllmImage - see Adapter.DefaultImage.
+func (vllmAdapter) DefaultImage() string { return vllmImage }
+
 // vllmParams are the vLLM launch parameters Sparky recognizes.
 // tensor_parallel_size, gpu_memory_utilization, dtype, and quantization
 // remain unconfirmed against a live vLLM install - installing vLLM's

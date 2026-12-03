@@ -98,8 +98,13 @@
     <p><small>These are the equivalents of <code>docker run</code> / <code>podman run</code> flags. Leave a field blank to keep the runtime's default. They are refused for a node that runs engines as a plain process (bare-metal).</small></p>
     <p>
       <label for="image">Container image override (optional)</label><br>
+      {{if .Data.CanSetImage}}
       <input type="text" id="image" name="image" value="{{.Data.Form.Image}}" placeholder="vllm/vllm-openai:latest">
       <br><small>Overrides the engine type's default container image. Leave blank to use the default image for this engine type.</small>
+      {{else}}
+      <input type="text" id="image" value="{{if .Data.Form.Image}}{{.Data.Form.Image}}{{else}}{{.Data.DefaultImage}}{{end}}" disabled>
+      <br><small>Only an Admin, or a PowerDev granted the capability, can set a custom image.</small>
+      {{end}}
     </p>
     <p>
       <label for="shm_size_gb">Shared memory, GiB (<code>--shm-size</code>)</label><br>

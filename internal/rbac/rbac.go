@@ -253,6 +253,35 @@ func CanSetHostContainerOptions(actor Actor) bool {
 	return actor.Tier == db.TierAdmin
 }
 
+// CanFreeTypeProfileImage reports whether actor has the
+// manage_profile_image capability (set a Model profile's free-typed
+// container image override) - see SCHEMA.md Permission overrides. Admin
+// and SuperAdmin always have it implicitly. PowerDev has it only when
+// hasOverride reflects an existing grant row. No other tier has it,
+// regardless of hasOverride - same shape as CanManageModelStore.
+func CanFreeTypeProfileImage(actor Actor, hasOverride bool) bool {
+	if actor.IsSuperAdmin {
+		return true
+	}
+	if actor.Tier == db.TierAdmin {
+		return true
+	}
+	return actor.Tier == db.TierPowerDev && hasOverride
+}
+
+// CanManageCapabilityGrants reports whether actor may grant or revoke a
+// permission-override capability (SCHEMA.md Permission overrides) for
+// another user, and see the current grant state on the Users &
+// permissions page. Admin and SuperAdmin only, with no permission-override
+// path of its own - granting the ability to grant would have no floor -
+// same unconditional-by-tier shape as CanSetHostContainerOptions.
+func CanManageCapabilityGrants(actor Actor) bool {
+	if actor.IsSuperAdmin {
+		return true
+	}
+	return actor.Tier == db.TierAdmin
+}
+
 // CanViewInstanceLogs reports whether actor may read a container's output -
 // an archived log, and later the live tail. The floor is Developer, the same
 // people who can launch an instance, because they are the ones who need to

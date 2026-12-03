@@ -17,9 +17,15 @@ import (
 // Permission overrides.
 type Capability string
 
-// CapabilityManageModelStore is currently the only capability - download
-// and delete are tied together as one grant, see PLANNING.md Decisions Log.
+// CapabilityManageModelStore is the download/delete grant - download and
+// delete are tied together as one grant, see PLANNING.md Decisions Log.
 const CapabilityManageModelStore Capability = "manage_model_store"
+
+// CapabilityManageProfileImage lets a granted PowerDev set a Model
+// profile's free-typed container image override (SCHEMA.md Model
+// profiles' image column) - see PLANNING.md Decisions Log, 2026-10-30
+// and the image-permission-gating entry.
+const CapabilityManageProfileImage Capability = "manage_profile_image"
 
 // PermissionOverride mirrors the permission_overrides table. Admins and
 // SuperAdmin have every capability implicitly and never have a row here -
@@ -96,4 +102,28 @@ func (r *PermissionOverrideRepository) Revoke(ctx context.Context, userID string
 		return fmt.Errorf("revoke permission override: %w", err)
 	}
 	return nil
+}
+
+// ListGrants returns every override row across every user - the Users &
+// permissions page's own grant/revoke UI needs the full picture in one
+// query rather than one Get per (user, capability).
+func (r *PermissionOverrideRepository) ListGrants(ctx context.Context) ([]*PermissionOverride, error) {
+	rows, err := r.pool.Query(ctx, `SELECT `+permissionOverrideColumns+` FROM permission_overrides`)
+	if err != nil {
+		return nil, fmt.Errorf("list permission overrides: %w", err)
+	}
+	defer rows.Close()
+
+	var overrides []*PermissionOverride
+	for rows.Next() {
+		o, err := scanPermissionOverride(rows)
+		if err != nil {
+			return nil, fmt.Errorf("list permission overrides: %w", err)
+		}
+		overrides = append(overrides, o)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list permission overrides: %w", err)
+	}
+	return overrides, nil
 }

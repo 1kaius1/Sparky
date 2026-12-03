@@ -772,20 +772,22 @@ approach.
 
 ## Permission overrides
 
-Per-user capability grants that sit outside the tier ladder. Currently a single
-capability - the ability to download and delete models is tied together as one grant
-(see `PLANNING.md` Decisions Log) - modeled as a table rather than a boolean column so
-the next one-off exception is a new row, not a schema change.
+Per-user capability grants that sit outside the tier ladder. Modeled as a table
+rather than a boolean column so the next one-off exception is a new row, not a
+schema change. Two capabilities today:
 
 | Field | Type | Notes |
 |---|---|---|
 | `user_id` | uuid, FK -> Users.id | |
-| `capability` | enum | Currently only `manage_model_store` (download + delete) |
+| `capability` | enum | `manage_model_store` (download + delete, tied together as one grant - see `PLANNING.md` Decisions Log) or `manage_profile_image` (set a Model profile's free-typed `image` override - migration `000050`, see `PLANNING.md` Decisions Log, 2026-10-30 and the image-permission-gating entry) |
 | `granted_by` | uuid, FK -> Users.id | |
 | `granted_at` | timestamptz | |
 
-Admins and SuperAdmin always have this capability implicitly and do not need a row
-here; this table only grants it to PowerDev-tier users.
+Admins and SuperAdmin always have every capability implicitly and do not need a row
+here; this table only grants one to a PowerDev-tier user. Granted and revoked on the
+Users & permissions page (Admin only, `rbac.CanManageCapabilityGrants`); audited as
+`granted_capability`/`revoked_capability` (object type `user`, object id the target
+user, detail `{"capability": "..."}`).
 
 ---
 

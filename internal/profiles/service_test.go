@@ -117,13 +117,39 @@ func (f *fakeInventoryLookup) Get(_ context.Context, _, _, _ string, _ db.ModelF
 	return f.entry, nil
 }
 
+// fakeOverrideStore implements overrideStore for tests - same pattern as
+// internal/transfers' own fakeOverrideStore.
+type fakeOverrideStore struct {
+	granted bool
+	getErr  error
+	calls   int
+}
+
+func (f *fakeOverrideStore) Get(_ context.Context, userID string, capability db.Capability) (*db.PermissionOverride, error) {
+	f.calls++
+	if f.getErr != nil {
+		return nil, f.getErr
+	}
+	if !f.granted {
+		return nil, db.ErrPermissionOverrideNotFound
+	}
+	return &db.PermissionOverride{UserID: userID, Capability: capability}, nil
+}
+
 // fakeAdapter implements engines.Adapter.
 type fakeAdapter struct {
 	requiresFullGPU bool
 	validateErr     error
+	defaultImage    string
 }
 
-func (f fakeAdapter) RequiresFullGPUResidency() bool       { return f.requiresFullGPU }
+func (f fakeAdapter) RequiresFullGPUResidency() bool { return f.requiresFullGPU }
+func (f fakeAdapter) DefaultImage() string {
+	if f.defaultImage == "" {
+		return "fake-default-image"
+	}
+	return f.defaultImage
+}
 func (f fakeAdapter) ValidateParams(json.RawMessage) error { return f.validateErr }
 func (f fakeAdapter) BuildLaunchSpec(json.RawMessage, string) (engines.LaunchSpec, error) {
 	return engines.LaunchSpec{}, nil
@@ -178,7 +204,7 @@ func testDeps() (*fakeProfileStore, *fakeNodeLookup, *fakeInventoryLookup, *fake
 
 func TestService_CreateProfile_PermittedByPowerDev(t *testing.T) {
 	store, nodes, inventory, adapters, audit := testDeps()
-	svc := NewService(store, nodes, inventory, adapters, audit)
+	svc := NewService(store, nodes, inventory, adapters, &fakeOverrideStore{}, audit)
 	actor := rbac.Actor{Tier: db.TierPowerDev, UserID: "pd-1"}
 
 	p, err := svc.CreateProfile(context.Background(), actor, CreateParams{Fields: validFields()})
@@ -209,7 +235,7 @@ func TestService_CreateProfile_PermittedByPowerDev(t *testing.T) {
 
 func TestService_CreateProfile_EnvAndContainerOptions_StoredNormalizedAndAuditedWithoutValues(t *testing.T) {
 	store, nodes, inventory, adapters, audit := testDeps()
-	svc := NewService(store, nodes, inventory, adapters, audit)
+	svc := NewService(store, nodes, inventory, adapters, &fakeOverrideStore{}, audit)
 	actor := rbac.Actor{Tier: db.TierPowerDev, UserID: "pd-1"}
 
 	fields := validFields()
@@ -241,7 +267,7 @@ func TestService_CreateProfile_EnvAndContainerOptions_StoredNormalizedAndAudited
 
 func TestService_CreateProfile_NoEnvOrContainerOptions_StoresEmptyObjects(t *testing.T) {
 	store, nodes, inventory, adapters, audit := testDeps()
-	svc := NewService(store, nodes, inventory, adapters, audit)
+	svc := NewService(store, nodes, inventory, adapters, &fakeOverrideStore{}, audit)
 
 	p, err := svc.CreateProfile(context.Background(), rbac.Actor{Tier: db.TierPowerDev, UserID: "pd-1"}, CreateParams{Fields: validFields()})
 	if err != nil {
@@ -266,7 +292,7 @@ func TestService_CreateProfile_InvalidEnvOrContainerOptions(t *testing.T) {
 	for name, mutate := range tests {
 		t.Run(name, func(t *testing.T) {
 			store, nodes, inventory, adapters, audit := testDeps()
-			svc := NewService(store, nodes, inventory, adapters, audit)
+			svc := NewService(store, nodes, inventory, adapters, &fakeOverrideStore{}, audit)
 			fields := validFields()
 			mutate(&fields)
 
@@ -295,7 +321,7 @@ func TestService_CreateProfile_HostLevelContainerOptions_AdminOnly(t *testing.T)
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			store, nodes, inventory, adapters, audit := testDeps()
-			svc := NewService(store, nodes, inventory, adapters, audit)
+			svc := NewService(store, nodes, inventory, adapters, &fakeOverrideStore{}, audit)
 			fields := validFields()
 			fields.ContainerOptions = hostLevel
 
@@ -317,7 +343,7 @@ func TestService_CreateProfile_HostLevelContainerOptions_AdminOnly(t *testing.T)
 
 func TestService_CreateProfile_PowerDevMayStillSetContainerLevelOptions(t *testing.T) {
 	store, nodes, inventory, adapters, audit := testDeps()
-	svc := NewService(store, nodes, inventory, adapters, audit)
+	svc := NewService(store, nodes, inventory, adapters, &fakeOverrideStore{}, audit)
 	fields := validFields()
 	fields.ContainerOptions = json.RawMessage(`{"shm_size_gb":8,"ipc_mode":"host","network_mode":"host","entrypoint":["vllm","serve"],"memory_gb":96,"cpus":8,"init":true,"add_hosts":["a:10.0.0.1"],"tmpfs":["/tmp/x"]}`)
 
@@ -332,7 +358,7 @@ func TestService_UpdateProfile_PowerDevEditKeepsAdminHostLevelOptions(t *testing
 		ID:               "profile-1",
 		ContainerOptions: json.RawMessage(`{"shm_size_gb":4,"privileged":true,"cap_add":["IPC_LOCK"]}`),
 	}
-	svc := NewService(store, nodes, inventory, adapters, audit)
+	svc := NewService(store, nodes, inventory, adapters, &fakeOverrideStore{}, audit)
 
 	// The PowerDev's form carries no host-level fields at all; they change
 	// only the shared memory size.
@@ -355,7 +381,7 @@ func TestService_UpdateProfile_PowerDevEditKeepsAdminHostLevelOptions(t *testing
 func TestService_UpdateProfile_PowerDevCannotChangeHostLevelOptions(t *testing.T) {
 	store, nodes, inventory, adapters, audit := testDeps()
 	store.findResult = &db.Profile{ID: "profile-1", ContainerOptions: json.RawMessage(`{"privileged":true}`)}
-	svc := NewService(store, nodes, inventory, adapters, audit)
+	svc := NewService(store, nodes, inventory, adapters, &fakeOverrideStore{}, audit)
 
 	fields := validFields()
 	fields.ContainerOptions = json.RawMessage(`{"privileged":true,"devices":["/dev/nvidia0"]}`)
@@ -372,7 +398,7 @@ func TestService_UpdateProfile_PowerDevCannotChangeHostLevelOptions(t *testing.T
 func TestService_UpdateProfile_AdminCanClearHostLevelOptions(t *testing.T) {
 	store, nodes, inventory, adapters, audit := testDeps()
 	store.findResult = &db.Profile{ID: "profile-1", ContainerOptions: json.RawMessage(`{"privileged":true}`)}
-	svc := NewService(store, nodes, inventory, adapters, audit)
+	svc := NewService(store, nodes, inventory, adapters, &fakeOverrideStore{}, audit)
 
 	p, err := svc.UpdateProfile(context.Background(), rbac.Actor{Tier: db.TierAdmin, UserID: "a-1"}, UpdateParams{ID: "profile-1", Fields: validFields()})
 	if err != nil {
@@ -383,10 +409,187 @@ func TestService_UpdateProfile_AdminCanClearHostLevelOptions(t *testing.T) {
 	}
 }
 
+func TestService_CreateProfile_Image_PowerDevWithoutGrant_SubmittedImageRejected(t *testing.T) {
+	store, nodes, inventory, adapters, audit := testDeps()
+	overrides := &fakeOverrideStore{}
+	svc := NewService(store, nodes, inventory, adapters, overrides, audit)
+
+	custom := "nvcr.io/nvidia/vllm:latest"
+	fields := validFields()
+	fields.Image = &custom
+
+	_, err := svc.CreateProfile(context.Background(), rbac.Actor{Tier: db.TierPowerDev, UserID: "pd-1"}, CreateParams{Fields: fields})
+	if !errors.Is(err, ErrInvalidProfile) || !strings.Contains(err.Error(), "manage_profile_image") {
+		t.Errorf("CreateProfile() error = %v, want an ErrInvalidProfile naming manage_profile_image", err)
+	}
+	if len(store.created) != 0 {
+		t.Error("profileStore.Create was called despite an ungranted PowerDev's custom image")
+	}
+}
+
+func TestService_CreateProfile_Image_PowerDevWithoutGrant_EmptyImageFallsBackSilently(t *testing.T) {
+	store, nodes, inventory, adapters, audit := testDeps()
+	svc := NewService(store, nodes, inventory, adapters, &fakeOverrideStore{}, audit)
+
+	p, err := svc.CreateProfile(context.Background(), rbac.Actor{Tier: db.TierPowerDev, UserID: "pd-1"}, CreateParams{Fields: validFields()})
+	if err != nil {
+		t.Fatalf("CreateProfile() error: %v", err)
+	}
+	if p.Image != nil {
+		t.Errorf("Image = %v, want nil (falls back to the engine's default)", p.Image)
+	}
+}
+
+func TestService_CreateProfile_Image_GrantedPowerDevMaySetCustom(t *testing.T) {
+	store, nodes, inventory, adapters, audit := testDeps()
+	overrides := &fakeOverrideStore{granted: true}
+	svc := NewService(store, nodes, inventory, adapters, overrides, audit)
+
+	custom := "nvcr.io/nvidia/vllm:latest"
+	fields := validFields()
+	fields.Image = &custom
+
+	p, err := svc.CreateProfile(context.Background(), rbac.Actor{Tier: db.TierPowerDev, UserID: "pd-1"}, CreateParams{Fields: fields})
+	if err != nil {
+		t.Fatalf("CreateProfile() error: %v", err)
+	}
+	if p.Image == nil || *p.Image != custom {
+		t.Errorf("Image = %v, want %q", p.Image, custom)
+	}
+	if overrides.calls != 1 {
+		t.Errorf("overrideStore.Get called %d times, want 1", overrides.calls)
+	}
+}
+
+func TestService_CreateProfile_Image_AdminMaySetCustomWithoutGrant(t *testing.T) {
+	store, nodes, inventory, adapters, audit := testDeps()
+	overrides := &fakeOverrideStore{}
+	svc := NewService(store, nodes, inventory, adapters, overrides, audit)
+
+	custom := "nvcr.io/nvidia/vllm:latest"
+	fields := validFields()
+	fields.Image = &custom
+
+	p, err := svc.CreateProfile(context.Background(), rbac.Actor{Tier: db.TierAdmin, UserID: "a-1"}, CreateParams{Fields: fields})
+	if err != nil {
+		t.Fatalf("CreateProfile() error: %v", err)
+	}
+	if p.Image == nil || *p.Image != custom {
+		t.Errorf("Image = %v, want %q", p.Image, custom)
+	}
+	if overrides.calls != 0 {
+		t.Errorf("overrideStore.Get called %d times, want 0 for an Admin actor", overrides.calls)
+	}
+}
+
+func TestService_CreateProfile_Image_OverrideLookupFailure_PropagatesError(t *testing.T) {
+	store, nodes, inventory, adapters, audit := testDeps()
+	wantErr := errors.New("db unreachable")
+	svc := NewService(store, nodes, inventory, adapters, &fakeOverrideStore{getErr: wantErr}, audit)
+
+	_, err := svc.CreateProfile(context.Background(), rbac.Actor{Tier: db.TierPowerDev, UserID: "pd-1"}, CreateParams{Fields: validFields()})
+	if err == nil || !strings.Contains(err.Error(), wantErr.Error()) {
+		t.Errorf("CreateProfile() error = %v, want it to wrap %v", err, wantErr)
+	}
+	if errors.Is(err, ErrInvalidProfile) {
+		t.Error("an override-lookup failure must be a real error, not an ErrInvalidProfile (which would read as a bad request, not an infra failure)")
+	}
+	if len(store.created) != 0 {
+		t.Error("profileStore.Create was called despite an override-lookup failure")
+	}
+}
+
+func TestService_UpdateProfile_Image_PowerDevWithoutGrant_LeavesExistingCustomImageUnchanged(t *testing.T) {
+	store, nodes, inventory, adapters, audit := testDeps()
+	existing := "nvcr.io/nvidia/vllm:latest"
+	store.findResult = &db.Profile{ID: "profile-1", Image: &existing}
+	svc := NewService(store, nodes, inventory, adapters, &fakeOverrideStore{}, audit)
+
+	// The PowerDev's form carries no image at all - the field was rendered
+	// disabled, so nothing was posted for it, same as a host-level option.
+	p, err := svc.UpdateProfile(context.Background(), rbac.Actor{Tier: db.TierPowerDev, UserID: "pd-1"}, UpdateParams{ID: "profile-1", Fields: validFields()})
+	if err != nil {
+		t.Fatalf("UpdateProfile() error: %v", err)
+	}
+	if p.Image == nil || *p.Image != existing {
+		t.Errorf("Image = %v, want the existing %q kept unchanged", p.Image, existing)
+	}
+}
+
+func TestService_UpdateProfile_Image_PowerDevWithoutGrant_CannotChangeExistingCustomImage(t *testing.T) {
+	store, nodes, inventory, adapters, audit := testDeps()
+	existing := "nvcr.io/nvidia/vllm:latest"
+	store.findResult = &db.Profile{ID: "profile-1", Image: &existing}
+	svc := NewService(store, nodes, inventory, adapters, &fakeOverrideStore{}, audit)
+
+	tampered := "something-else:latest"
+	fields := validFields()
+	fields.Image = &tampered
+
+	_, err := svc.UpdateProfile(context.Background(), rbac.Actor{Tier: db.TierPowerDev, UserID: "pd-1"}, UpdateParams{ID: "profile-1", Fields: fields})
+	if !errors.Is(err, ErrInvalidProfile) || !strings.Contains(err.Error(), "manage_profile_image") {
+		t.Errorf("UpdateProfile() error = %v, want an ErrInvalidProfile naming manage_profile_image", err)
+	}
+	if len(store.updated) != 0 {
+		t.Error("profileStore.Update was called despite an ungranted PowerDev's changed image")
+	}
+}
+
+func TestService_CanSetProfileImage(t *testing.T) {
+	tests := map[string]struct {
+		actor   rbac.Actor
+		granted bool
+		want    bool
+	}{
+		"power_dev without grant": {rbac.Actor{Tier: db.TierPowerDev, UserID: "pd-1"}, false, false},
+		"power_dev with grant":    {rbac.Actor{Tier: db.TierPowerDev, UserID: "pd-1"}, true, true},
+		"admin":                   {rbac.Actor{Tier: db.TierAdmin, UserID: "a-1"}, false, true},
+		"superadmin":              {rbac.Actor{IsSuperAdmin: true}, false, true},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			store, nodes, inventory, adapters, audit := testDeps()
+			svc := NewService(store, nodes, inventory, adapters, &fakeOverrideStore{granted: tt.granted}, audit)
+
+			got, err := svc.CanSetProfileImage(context.Background(), tt.actor)
+			if err != nil {
+				t.Fatalf("CanSetProfileImage() error: %v", err)
+			}
+			if got != tt.want {
+				t.Errorf("CanSetProfileImage() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestService_DefaultImageFor(t *testing.T) {
+	store, nodes, inventory, _, audit := testDeps()
+	adapters := &fakeAdapterRegistry{adapter: fakeAdapter{defaultImage: "vllm/vllm-openai:latest"}}
+	svc := NewService(store, nodes, inventory, adapters, &fakeOverrideStore{}, audit)
+
+	got, err := svc.DefaultImageFor(db.ProfileEngineVLLM)
+	if err != nil {
+		t.Fatalf("DefaultImageFor() error: %v", err)
+	}
+	if got != "vllm/vllm-openai:latest" {
+		t.Errorf("DefaultImageFor() = %q, want %q", got, "vllm/vllm-openai:latest")
+	}
+}
+
+func TestService_DefaultImageFor_UnknownEngineType(t *testing.T) {
+	store, nodes, inventory, _, audit := testDeps()
+	adapters := &fakeAdapterRegistry{err: engines.ErrUnknownEngineType}
+	svc := NewService(store, nodes, inventory, adapters, &fakeOverrideStore{}, audit)
+
+	if _, err := svc.DefaultImageFor(db.ProfileEngineAphrodite); !errors.Is(err, ErrInvalidProfile) {
+		t.Errorf("DefaultImageFor() error = %v, want ErrInvalidProfile", err)
+	}
+}
+
 func TestService_UpdateProfile_UnknownProfile(t *testing.T) {
 	store, nodes, inventory, adapters, audit := testDeps()
 	store.findErr = db.ErrProfileNotFound
-	svc := NewService(store, nodes, inventory, adapters, audit)
+	svc := NewService(store, nodes, inventory, adapters, &fakeOverrideStore{}, audit)
 
 	_, err := svc.UpdateProfile(context.Background(), rbac.Actor{Tier: db.TierPowerDev, UserID: "pd-1"}, UpdateParams{ID: "nope", Fields: validFields()})
 	if !errors.Is(err, db.ErrProfileNotFound) {
@@ -397,7 +600,7 @@ func TestService_UpdateProfile_UnknownProfile(t *testing.T) {
 func TestService_CreateProfile_BareMetalNode_RefusesContainerOptionsButAllowsEnv(t *testing.T) {
 	store, nodes, inventory, adapters, audit := testDeps()
 	nodes.node.RuntimeBackend = db.RuntimeBackendBareMetal
-	svc := NewService(store, nodes, inventory, adapters, audit)
+	svc := NewService(store, nodes, inventory, adapters, &fakeOverrideStore{}, audit)
 	actor := rbac.Actor{Tier: db.TierPowerDev, UserID: "pd-1"}
 
 	withOptions := validFields()
@@ -415,7 +618,7 @@ func TestService_CreateProfile_BareMetalNode_RefusesContainerOptionsButAllowsEnv
 
 func TestService_CreateProfile_EngineVersion_RoundTrips(t *testing.T) {
 	store, nodes, inventory, adapters, audit := testDeps()
-	svc := NewService(store, nodes, inventory, adapters, audit)
+	svc := NewService(store, nodes, inventory, adapters, &fakeOverrideStore{}, audit)
 	actor := rbac.Actor{Tier: db.TierPowerDev, UserID: "pd-1"}
 
 	version := "b4610"
@@ -442,7 +645,7 @@ func TestService_CreateProfile_EngineVersion_RoundTrips(t *testing.T) {
 
 func TestService_CreateProfile_EngineVersion_NilWhenUnset(t *testing.T) {
 	store, nodes, inventory, adapters, audit := testDeps()
-	svc := NewService(store, nodes, inventory, adapters, audit)
+	svc := NewService(store, nodes, inventory, adapters, &fakeOverrideStore{}, audit)
 	actor := rbac.Actor{Tier: db.TierPowerDev, UserID: "pd-1"}
 
 	p, err := svc.CreateProfile(context.Background(), actor, CreateParams{Fields: validFields()})
@@ -456,7 +659,7 @@ func TestService_CreateProfile_EngineVersion_NilWhenUnset(t *testing.T) {
 
 func TestService_CreateProfile_PermittedBySuperAdmin_NilCreatedBy(t *testing.T) {
 	store, nodes, inventory, adapters, audit := testDeps()
-	svc := NewService(store, nodes, inventory, adapters, audit)
+	svc := NewService(store, nodes, inventory, adapters, &fakeOverrideStore{}, audit)
 	actor := rbac.Actor{IsSuperAdmin: true}
 
 	_, err := svc.CreateProfile(context.Background(), actor, CreateParams{Fields: validFields()})
@@ -475,7 +678,7 @@ func TestService_CreateProfile_NotPermitted(t *testing.T) {
 	for _, tier := range []db.Tier{db.TierReadOnly, db.TierDeveloper} {
 		t.Run(string(tier), func(t *testing.T) {
 			store, nodes, inventory, adapters, audit := testDeps()
-			svc := NewService(store, nodes, inventory, adapters, audit)
+			svc := NewService(store, nodes, inventory, adapters, &fakeOverrideStore{}, audit)
 			actor := rbac.Actor{Tier: tier, UserID: "user-1"}
 
 			_, err := svc.CreateProfile(context.Background(), actor, CreateParams{Fields: validFields()})
@@ -494,7 +697,7 @@ func TestService_CreateProfile_NotPermitted(t *testing.T) {
 
 func TestService_CreateProfile_InvalidFieldsNotPersistedOrAudited(t *testing.T) {
 	store, nodes, inventory, adapters, audit := testDeps()
-	svc := NewService(store, nodes, inventory, adapters, audit)
+	svc := NewService(store, nodes, inventory, adapters, &fakeOverrideStore{}, audit)
 	actor := rbac.Actor{IsSuperAdmin: true}
 
 	fields := validFields()
@@ -514,7 +717,7 @@ func TestService_CreateProfile_InvalidFieldsNotPersistedOrAudited(t *testing.T) 
 
 func TestService_CreateProfile_InvalidModelIDNameRejected(t *testing.T) {
 	store, nodes, inventory, adapters, audit := testDeps()
-	svc := NewService(store, nodes, inventory, adapters, audit)
+	svc := NewService(store, nodes, inventory, adapters, &fakeOverrideStore{}, audit)
 	actor := rbac.Actor{IsSuperAdmin: true}
 
 	for _, name := range []string{"my model", "a,b", "-fast", "a//b"} {
@@ -532,7 +735,7 @@ func TestService_CreateProfile_InvalidModelIDNameRejected(t *testing.T) {
 
 func TestService_CreateProfile_TrimsSurroundingWhitespace(t *testing.T) {
 	store, nodes, inventory, adapters, audit := testDeps()
-	svc := NewService(store, nodes, inventory, adapters, audit)
+	svc := NewService(store, nodes, inventory, adapters, &fakeOverrideStore{}, audit)
 
 	fields := validFields()
 	fields.Name = "  tiny-model\t"
@@ -547,7 +750,7 @@ func TestService_CreateProfile_TrimsSurroundingWhitespace(t *testing.T) {
 func TestService_CreateProfile_DuplicateNameIsInvalidProfile(t *testing.T) {
 	store, nodes, inventory, adapters, audit := testDeps()
 	store.createErr = db.ErrProfileNameTaken
-	svc := NewService(store, nodes, inventory, adapters, audit)
+	svc := NewService(store, nodes, inventory, adapters, &fakeOverrideStore{}, audit)
 
 	_, err := svc.CreateProfile(context.Background(), rbac.Actor{IsSuperAdmin: true}, CreateParams{Fields: validFields()})
 	if !errors.Is(err, ErrInvalidProfile) {
@@ -564,7 +767,7 @@ func TestService_CreateProfile_DuplicateNameIsInvalidProfile(t *testing.T) {
 func TestService_UpdateProfile_DuplicateNameIsInvalidProfile(t *testing.T) {
 	store, nodes, inventory, adapters, audit := testDeps()
 	store.updateErr = db.ErrProfileNameTaken
-	svc := NewService(store, nodes, inventory, adapters, audit)
+	svc := NewService(store, nodes, inventory, adapters, &fakeOverrideStore{}, audit)
 
 	_, err := svc.UpdateProfile(context.Background(), rbac.Actor{IsSuperAdmin: true}, UpdateParams{ID: "profile-1", Fields: validFields()})
 	if !errors.Is(err, ErrInvalidProfile) {
@@ -574,7 +777,7 @@ func TestService_UpdateProfile_DuplicateNameIsInvalidProfile(t *testing.T) {
 
 func TestService_UpdateProfile_InvalidModelIDNameRejected(t *testing.T) {
 	store, nodes, inventory, adapters, audit := testDeps()
-	svc := NewService(store, nodes, inventory, adapters, audit)
+	svc := NewService(store, nodes, inventory, adapters, &fakeOverrideStore{}, audit)
 
 	fields := validFields()
 	fields.Name = "has space"
@@ -590,7 +793,7 @@ func TestService_UpdateProfile_InvalidModelIDNameRejected(t *testing.T) {
 func TestService_CreateProfile_AdapterValidationFailure(t *testing.T) {
 	store, nodes, inventory, adapters, audit := testDeps()
 	adapters.adapter = fakeAdapter{validateErr: errors.New("bad engine_params")}
-	svc := NewService(store, nodes, inventory, adapters, audit)
+	svc := NewService(store, nodes, inventory, adapters, &fakeOverrideStore{}, audit)
 	actor := rbac.Actor{IsSuperAdmin: true}
 
 	_, err := svc.CreateProfile(context.Background(), actor, CreateParams{Fields: validFields()})
@@ -608,7 +811,7 @@ func TestService_CreateProfile_AdapterValidationFailure(t *testing.T) {
 func TestService_CreateProfile_UnknownEngineType(t *testing.T) {
 	store, nodes, inventory, adapters, audit := testDeps()
 	adapters.err = engines.ErrUnknownEngineType
-	svc := NewService(store, nodes, inventory, adapters, audit)
+	svc := NewService(store, nodes, inventory, adapters, &fakeOverrideStore{}, audit)
 	actor := rbac.Actor{IsSuperAdmin: true}
 
 	_, err := svc.CreateProfile(context.Background(), actor, CreateParams{Fields: validFields()})
@@ -623,7 +826,7 @@ func TestService_CreateProfile_UnknownEngineType(t *testing.T) {
 func TestService_CreateProfile_TargetNodeNotFound(t *testing.T) {
 	store, nodes, inventory, adapters, audit := testDeps()
 	nodes.node = nil
-	svc := NewService(store, nodes, inventory, adapters, audit)
+	svc := NewService(store, nodes, inventory, adapters, &fakeOverrideStore{}, audit)
 	actor := rbac.Actor{IsSuperAdmin: true}
 
 	_, err := svc.CreateProfile(context.Background(), actor, CreateParams{Fields: validFields()})
@@ -638,7 +841,7 @@ func TestService_CreateProfile_TargetNodeNotFound(t *testing.T) {
 func TestService_CreateProfile_NodeLookupInfraFailure(t *testing.T) {
 	store, nodes, inventory, adapters, audit := testDeps()
 	nodes.findErr = errors.New("database unreachable")
-	svc := NewService(store, nodes, inventory, adapters, audit)
+	svc := NewService(store, nodes, inventory, adapters, &fakeOverrideStore{}, audit)
 	actor := rbac.Actor{IsSuperAdmin: true}
 
 	_, err := svc.CreateProfile(context.Background(), actor, CreateParams{Fields: validFields()})
@@ -653,7 +856,7 @@ func TestService_CreateProfile_NodeLookupInfraFailure(t *testing.T) {
 func TestService_CreateProfile_InventoryEntryNotFound(t *testing.T) {
 	store, nodes, inventory, adapters, audit := testDeps()
 	inventory.entry = nil
-	svc := NewService(store, nodes, inventory, adapters, audit)
+	svc := NewService(store, nodes, inventory, adapters, &fakeOverrideStore{}, audit)
 	actor := rbac.Actor{IsSuperAdmin: true}
 
 	_, err := svc.CreateProfile(context.Background(), actor, CreateParams{Fields: validFields()})
@@ -668,7 +871,7 @@ func TestService_CreateProfile_InventoryEntryNotFound(t *testing.T) {
 func TestService_CreateProfile_InventoryEntryNotPresent(t *testing.T) {
 	store, nodes, inventory, adapters, audit := testDeps()
 	inventory.entry.Status = db.InventoryStatusRemoved
-	svc := NewService(store, nodes, inventory, adapters, audit)
+	svc := NewService(store, nodes, inventory, adapters, &fakeOverrideStore{}, audit)
 	actor := rbac.Actor{IsSuperAdmin: true}
 
 	_, err := svc.CreateProfile(context.Background(), actor, CreateParams{Fields: validFields()})
@@ -683,7 +886,7 @@ func TestService_CreateProfile_InventoryEntryNotPresent(t *testing.T) {
 func TestService_CreateProfile_InventoryLookupInfraFailure(t *testing.T) {
 	store, nodes, inventory, adapters, audit := testDeps()
 	inventory.findErr = errors.New("database unreachable")
-	svc := NewService(store, nodes, inventory, adapters, audit)
+	svc := NewService(store, nodes, inventory, adapters, &fakeOverrideStore{}, audit)
 	actor := rbac.Actor{IsSuperAdmin: true}
 
 	_, err := svc.CreateProfile(context.Background(), actor, CreateParams{Fields: validFields()})
@@ -698,7 +901,7 @@ func TestService_CreateProfile_InventoryLookupInfraFailure(t *testing.T) {
 func TestService_CreateProfile_CreateFails(t *testing.T) {
 	store, nodes, inventory, adapters, audit := testDeps()
 	store.createErr = errors.New("database unreachable")
-	svc := NewService(store, nodes, inventory, adapters, audit)
+	svc := NewService(store, nodes, inventory, adapters, &fakeOverrideStore{}, audit)
 	actor := rbac.Actor{IsSuperAdmin: true}
 
 	_, err := svc.CreateProfile(context.Background(), actor, CreateParams{Fields: validFields()})
@@ -713,7 +916,7 @@ func TestService_CreateProfile_CreateFails(t *testing.T) {
 func TestService_CreateProfile_AuditFailurePropagates(t *testing.T) {
 	store, nodes, inventory, adapters, audit := testDeps()
 	audit.recordErr = errors.New("database unreachable")
-	svc := NewService(store, nodes, inventory, adapters, audit)
+	svc := NewService(store, nodes, inventory, adapters, &fakeOverrideStore{}, audit)
 	actor := rbac.Actor{IsSuperAdmin: true}
 
 	_, err := svc.CreateProfile(context.Background(), actor, CreateParams{Fields: validFields()})
@@ -750,7 +953,7 @@ func TestService_CreateProfile_RealAdapterRegistry_BothEngineTypes(t *testing.T)
 				Status: db.InventoryStatusPresent,
 			}}
 			audit := &fakeAuditRecorder{}
-			svc := NewService(store, nodes, inventory, engines.NewRegistry(), audit)
+			svc := NewService(store, nodes, inventory, engines.NewRegistry(), &fakeOverrideStore{}, audit)
 			actor := rbac.Actor{IsSuperAdmin: true}
 
 			fields := validFields()
@@ -782,7 +985,7 @@ func TestService_CreateProfile_RealAdapterRegistry_UnknownEngineParamsKey(t *tes
 		Status: db.InventoryStatusPresent,
 	}}
 	audit := &fakeAuditRecorder{}
-	svc := NewService(store, nodes, inventory, engines.NewRegistry(), audit)
+	svc := NewService(store, nodes, inventory, engines.NewRegistry(), &fakeOverrideStore{}, audit)
 	actor := rbac.Actor{IsSuperAdmin: true}
 
 	fields := validFields()
@@ -803,7 +1006,7 @@ func TestService_CreateProfile_RealAdapterRegistry_UnknownEngineParamsKey(t *tes
 
 func TestService_UpdateProfile_Success(t *testing.T) {
 	store, nodes, inventory, adapters, audit := testDeps()
-	svc := NewService(store, nodes, inventory, adapters, audit)
+	svc := NewService(store, nodes, inventory, adapters, &fakeOverrideStore{}, audit)
 	actor := rbac.Actor{Tier: db.TierAdmin, UserID: "admin-1"}
 
 	p, err := svc.UpdateProfile(context.Background(), actor, UpdateParams{ID: "profile-1", Fields: validFields()})
@@ -826,7 +1029,7 @@ func TestService_UpdateProfile_Success(t *testing.T) {
 
 func TestService_UpdateProfile_EngineVersion_RoundTrips(t *testing.T) {
 	store, nodes, inventory, adapters, audit := testDeps()
-	svc := NewService(store, nodes, inventory, adapters, audit)
+	svc := NewService(store, nodes, inventory, adapters, &fakeOverrideStore{}, audit)
 	actor := rbac.Actor{Tier: db.TierAdmin, UserID: "admin-1"}
 
 	version := "b4523"
@@ -844,7 +1047,7 @@ func TestService_UpdateProfile_EngineVersion_RoundTrips(t *testing.T) {
 
 func TestService_UpdateProfile_NotPermitted(t *testing.T) {
 	store, nodes, inventory, adapters, audit := testDeps()
-	svc := NewService(store, nodes, inventory, adapters, audit)
+	svc := NewService(store, nodes, inventory, adapters, &fakeOverrideStore{}, audit)
 	actor := rbac.Actor{Tier: db.TierDeveloper, UserID: "user-1"}
 
 	_, err := svc.UpdateProfile(context.Background(), actor, UpdateParams{ID: "profile-1", Fields: validFields()})
@@ -859,7 +1062,7 @@ func TestService_UpdateProfile_NotPermitted(t *testing.T) {
 func TestService_UpdateProfile_NotFound(t *testing.T) {
 	store, nodes, inventory, adapters, audit := testDeps()
 	store.updateErr = db.ErrProfileNotFound
-	svc := NewService(store, nodes, inventory, adapters, audit)
+	svc := NewService(store, nodes, inventory, adapters, &fakeOverrideStore{}, audit)
 	actor := rbac.Actor{IsSuperAdmin: true}
 
 	_, err := svc.UpdateProfile(context.Background(), actor, UpdateParams{ID: "no-such-profile", Fields: validFields()})
@@ -873,7 +1076,7 @@ func TestService_UpdateProfile_NotFound(t *testing.T) {
 
 func TestService_DeleteProfile_Success(t *testing.T) {
 	store, nodes, inventory, adapters, audit := testDeps()
-	svc := NewService(store, nodes, inventory, adapters, audit)
+	svc := NewService(store, nodes, inventory, adapters, &fakeOverrideStore{}, audit)
 	actor := rbac.Actor{Tier: db.TierPowerDev, UserID: "pd-1"}
 
 	if err := svc.DeleteProfile(context.Background(), actor, "profile-1"); err != nil {
@@ -889,7 +1092,7 @@ func TestService_DeleteProfile_Success(t *testing.T) {
 
 func TestService_DeleteProfile_NotPermitted(t *testing.T) {
 	store, nodes, inventory, adapters, audit := testDeps()
-	svc := NewService(store, nodes, inventory, adapters, audit)
+	svc := NewService(store, nodes, inventory, adapters, &fakeOverrideStore{}, audit)
 	actor := rbac.Actor{Tier: db.TierReadOnly, UserID: "user-1"}
 
 	err := svc.DeleteProfile(context.Background(), actor, "profile-1")
@@ -904,7 +1107,7 @@ func TestService_DeleteProfile_NotPermitted(t *testing.T) {
 func TestService_DeleteProfile_NotFound(t *testing.T) {
 	store, nodes, inventory, adapters, audit := testDeps()
 	store.deleteErr = db.ErrProfileNotFound
-	svc := NewService(store, nodes, inventory, adapters, audit)
+	svc := NewService(store, nodes, inventory, adapters, &fakeOverrideStore{}, audit)
 	actor := rbac.Actor{IsSuperAdmin: true}
 
 	err := svc.DeleteProfile(context.Background(), actor, "no-such-profile")
@@ -920,7 +1123,7 @@ func TestService_ListProfiles(t *testing.T) {
 	store, nodes, inventory, adapters, audit := testDeps()
 	want := []*db.Profile{{ID: "profile-1", Name: "a"}, {ID: "profile-2", Name: "b"}}
 	store.listResult = want
-	svc := NewService(store, nodes, inventory, adapters, audit)
+	svc := NewService(store, nodes, inventory, adapters, &fakeOverrideStore{}, audit)
 
 	got, err := svc.ListProfiles(context.Background())
 	if err != nil {
@@ -934,7 +1137,7 @@ func TestService_ListProfiles(t *testing.T) {
 func TestService_ListProfiles_StoreError(t *testing.T) {
 	store, nodes, inventory, adapters, audit := testDeps()
 	store.listErr = errors.New("database unreachable")
-	svc := NewService(store, nodes, inventory, adapters, audit)
+	svc := NewService(store, nodes, inventory, adapters, &fakeOverrideStore{}, audit)
 
 	if _, err := svc.ListProfiles(context.Background()); err == nil {
 		t.Fatal("ListProfiles() succeeded despite a store failure")
@@ -944,7 +1147,7 @@ func TestService_ListProfiles_StoreError(t *testing.T) {
 func TestService_GetProfile(t *testing.T) {
 	store, nodes, inventory, adapters, audit := testDeps()
 	store.findResult = &db.Profile{ID: "profile-1", Name: "llama-70b"}
-	svc := NewService(store, nodes, inventory, adapters, audit)
+	svc := NewService(store, nodes, inventory, adapters, &fakeOverrideStore{}, audit)
 
 	got, err := svc.GetProfile(context.Background(), "profile-1")
 	if err != nil {
@@ -958,7 +1161,7 @@ func TestService_GetProfile(t *testing.T) {
 func TestService_GetProfile_NotFound(t *testing.T) {
 	store, nodes, inventory, adapters, audit := testDeps()
 	store.findErr = db.ErrProfileNotFound
-	svc := NewService(store, nodes, inventory, adapters, audit)
+	svc := NewService(store, nodes, inventory, adapters, &fakeOverrideStore{}, audit)
 
 	_, err := svc.GetProfile(context.Background(), "does-not-exist")
 	if !errors.Is(err, db.ErrProfileNotFound) {
@@ -969,7 +1172,7 @@ func TestService_GetProfile_NotFound(t *testing.T) {
 func TestService_GetProfile_StoreError(t *testing.T) {
 	store, nodes, inventory, adapters, audit := testDeps()
 	store.findErr = errors.New("database unreachable")
-	svc := NewService(store, nodes, inventory, adapters, audit)
+	svc := NewService(store, nodes, inventory, adapters, &fakeOverrideStore{}, audit)
 
 	_, err := svc.GetProfile(context.Background(), "profile-1")
 	if err == nil {

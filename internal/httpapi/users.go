@@ -35,6 +35,15 @@ type userElevator interface {
 	ElevateTier(ctx context.Context, actor rbac.Actor, targetUserID string, toTier db.Tier) error
 }
 
+// capabilityGranter is the subset of *rbac.Service this package needs for
+// the Users & permissions page's capability grant/revoke UI - a separate
+// interface from userElevator, same reasoning as that type's own doc
+// comment.
+type capabilityGranter interface {
+	ListCapabilityGrants(ctx context.Context, actor rbac.Actor) (map[string]map[db.Capability]bool, error)
+	SetCapabilityGrants(ctx context.Context, actor rbac.Actor, targetUserID string, granted map[db.Capability]bool) error
+}
+
 // allTiers is every tier a user row can be shown or moved to, low to
 // high - CLAUDE.md's own tier ordering (SCHEMA.md Users). Package-level
 // rather than importing rbac_test.go's identical unexported var (a
@@ -83,6 +92,19 @@ type userRow struct {
 	// Admin", "confirmed by the user").
 	Email       string
 	EmailSource string
+
+	// Capabilities is this row's current permission-override grant state,
+	// one entry per rbac.KnownCapabilities, in that order - populated only
+	// for a power_dev row (Admin/SuperAdmin already have every capability
+	// implicitly; see rbac.CanFreeTypeProfileImage/CanManageModelStore).
+	Capabilities []capabilityGrant
+}
+
+// capabilityGrant is one row of the Capabilities column's checkbox list.
+type capabilityGrant struct {
+	Name    string
+	Label   string
+	Granted bool
 }
 
 func (a *API) handleUsers(w http.ResponseWriter, r *http.Request) {
@@ -131,6 +153,14 @@ func (a *API) handleUsers(w http.ResponseWriter, r *http.Request) {
 		addresses = nil
 	}
 
+	// Capability grants are also best effort - same tolerance as Addresses
+	// above: the roster still shows, just with an empty Capabilities column.
+	grants, err := a.capabilities.ListCapabilityGrants(ctx, actor)
+	if err != nil {
+		a.logger.Printf("httpapi: list capability grants for the users page: %v", err)
+		grants = nil
+	}
+
 	rows := make([]userRow, 0, len(users))
 	for _, u := range users {
 		var lastLogin string
@@ -167,6 +197,13 @@ func (a *API) handleUsers(w http.ResponseWriter, r *http.Request) {
 				row.EmailSource = "set by an Admin"
 			case db.EmailSourceSelf:
 				row.EmailSource = "confirmed by the user"
+			}
+		}
+		if u.Tier == db.TierPowerDev {
+			userGrants := grants[u.ID]
+			row.Capabilities = make([]capabilityGrant, len(rbac.KnownCapabilities))
+			for i, c := range rbac.KnownCapabilities {
+				row.Capabilities[i] = capabilityGrant{Name: string(c.Value), Label: c.Label, Granted: userGrants[c.Value]}
 			}
 		}
 		rows = append(rows, row)
@@ -231,6 +268,63 @@ func (a *API) handleElevateUser(w http.ResponseWriter, r *http.Request) {
 	// affected row - the simplest option, consistent with this being the
 	// Dashboard UI's very first write action and there being no existing
 	// per-row-partial-render path yet to extend instead.
+	w.Header().Set("HX-Redirect", "/users")
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// handleSetCapabilityGrant is POST /users/{id}/capabilities - the Users &
+// permissions page's capability grant/revoke form (SCHEMA.md Permission
+// overrides). One form per power_dev row, one checkbox per
+// rbac.KnownCapabilities entry: every capability named in the submitted
+// "capabilities" field is the desired granted state, every other known
+// capability is desired not-granted - same "the field isn't there means
+// false" checkbox semantics the rest of this codebase's forms rely on.
+// The RBAC decision is not re-checked here - it lives entirely inside
+// rbac.Service.SetCapabilityGrants, matching handleElevateUser.
+func (a *API) handleSetCapabilityGrant(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+
+	identity, ok := IdentityFromContext(ctx)
+	if !ok {
+		// RequireSession already guarantees this - defensive only.
+		writeError(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "no session")
+		return
+	}
+
+	targetUserID := chi.URLParam(r, "id")
+
+	if err := r.ParseForm(); err != nil {
+		writeError(w, r, http.StatusBadRequest, "INVALID_REQUEST", "invalid form submission")
+		return
+	}
+	submitted := make(map[string]bool, len(r.Form["capabilities"]))
+	for _, c := range r.Form["capabilities"] {
+		submitted[c] = true
+	}
+	granted := make(map[db.Capability]bool, len(rbac.KnownCapabilities))
+	for _, c := range rbac.KnownCapabilities {
+		granted[c.Value] = submitted[string(c.Value)]
+	}
+
+	actor, err := a.actorFromIdentity(ctx, identity)
+	if err != nil {
+		a.logger.Printf("httpapi: resolve actor for set capability grant: %v", err)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+
+	err = a.capabilities.SetCapabilityGrants(ctx, actor, targetUserID, granted)
+	switch {
+	case errors.Is(err, rbac.ErrNotPermitted):
+		writeError(w, r, http.StatusForbidden, "FORBIDDEN", "not permitted to change capability grants")
+		return
+	case err != nil:
+		a.logger.Printf("httpapi: set capability grants for user %s: %v", targetUserID, err)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+
+	// Same blunt full-navigation pattern handleElevateUser already uses.
 	w.Header().Set("HX-Redirect", "/users")
 	w.WriteHeader(http.StatusNoContent)
 }

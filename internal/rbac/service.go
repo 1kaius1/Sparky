@@ -51,22 +51,47 @@ type auditRecorder interface {
 	Record(ctx context.Context, actorID *string, isSuperAdminAction bool, action, objectType, objectID string, detail map[string]any) error
 }
 
+// overrideStore is the subset of *db.PermissionOverrideRepository this
+// package needs. Unlike internal/transfers' and internal/profiles' own
+// overrideStore (read-only, Get only), this one also writes: rbac.Service
+// is the one place that grants or revokes a capability - every other
+// package only ever reads one back with Get to decide its own behavior.
+type overrideStore interface {
+	Get(ctx context.Context, userID string, capability db.Capability) (*db.PermissionOverride, error)
+	Grant(ctx context.Context, userID string, capability db.Capability, grantedBy string) (*db.PermissionOverride, error)
+	Revoke(ctx context.Context, userID string, capability db.Capability) error
+	ListGrants(ctx context.Context) ([]*db.PermissionOverride, error)
+}
+
+// KnownCapabilities is every permission-override capability the Users &
+// permissions page's grant/revoke UI offers, in display order. Adding a
+// capability elsewhere in the codebase (a new db.Capability constant) also
+// needs a row here before an Admin can grant it through the UI.
+var KnownCapabilities = []struct {
+	Value db.Capability
+	Label string
+}{
+	{db.CapabilityManageModelStore, "Manage model store (download/delete)"},
+	{db.CapabilityManageProfileImage, "Set a custom profile container image"},
+}
+
 // Service is the RBAC orchestration layer: check a rule, then persist the
 // decision. See CLAUDE.md's Handler -> Service Layer -> Repository
 // pattern - callers should never call UserRepository.UpdateTier directly;
 // this is the only path a tier change should take.
 type Service struct {
-	users  userStore
-	audit  auditRecorder
-	logger *log.Logger
+	users     userStore
+	overrides overrideStore
+	audit     auditRecorder
+	logger    *log.Logger
 }
 
 // NewService constructs a Service. logger is used only by ElevateTier's
-// best-effort revert-on-audit-failure path, which - like
-// lifecycle.NewService's own logger dependency - has no return value to
-// propagate a secondary failure through.
-func NewService(users userStore, audit auditRecorder, logger *log.Logger) *Service {
-	return &Service{users: users, audit: audit, logger: logger}
+// and SetCapabilityGrants' best-effort revert-on-audit-failure paths,
+// which - like lifecycle.NewService's own logger dependency - have no
+// return value to propagate a secondary failure through.
+func NewService(users userStore, overrides overrideStore, audit auditRecorder, logger *log.Logger) *Service {
+	return &Service{users: users, overrides: overrides, audit: audit, logger: logger}
 }
 
 // ElevateTier changes targetUserID's tier to toTier, if actor is permitted
@@ -150,6 +175,102 @@ func (s *Service) ListUsers(ctx context.Context, actor Actor) ([]*db.User, error
 		return nil, fmt.Errorf("list users: %w", err)
 	}
 	return users, nil
+}
+
+// ListCapabilityGrants returns every PowerDev's current permission-override
+// grants, keyed by user ID then capability, if actor is permitted to view
+// the Users & permissions roster - same floor as ListUsers (CanViewUsers),
+// since this is the same page's own data. A user with no row for a
+// capability is simply absent from that capability's inner map, not
+// present with a false value - callers should treat a missing entry as
+// not granted.
+func (s *Service) ListCapabilityGrants(ctx context.Context, actor Actor) (map[string]map[db.Capability]bool, error) {
+	if !CanViewUsers(actor) {
+		return nil, ErrNotPermitted
+	}
+
+	overrides, err := s.overrides.ListGrants(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list permission overrides: %w", err)
+	}
+
+	grants := make(map[string]map[db.Capability]bool, len(overrides))
+	for _, o := range overrides {
+		if grants[o.UserID] == nil {
+			grants[o.UserID] = make(map[db.Capability]bool, len(KnownCapabilities))
+		}
+		grants[o.UserID][o.Capability] = true
+	}
+	return grants, nil
+}
+
+// SetCapabilityGrants grants or revokes permission-override capabilities
+// for targetUserID in one call, if actor is permitted to
+// (CanManageCapabilityGrants) - granted holds the desired end state for
+// every capability it mentions; a capability it doesn't mention is left
+// alone. Each capability's current state is looked up fresh (never trusted
+// from the caller, same principle ElevateTier already states) and only a
+// capability whose state actually changes is written and audited
+// ("granted_capability"/"revoked_capability" - see SCHEMA.md Permission
+// overrides) - resubmitting the same state produces no audit entries. Each
+// change is audited immediately after it persists; an audit failure
+// reverts that one capability's change rather than leaving it unaudited
+// (CLAUDE.md Audit Logging), same best-effort revert-and-log pattern as
+// ElevateTier.
+func (s *Service) SetCapabilityGrants(ctx context.Context, actor Actor, targetUserID string, granted map[db.Capability]bool) error {
+	if !CanManageCapabilityGrants(actor) {
+		return ErrNotPermitted
+	}
+
+	var grantedBy *string
+	if !actor.IsSuperAdmin {
+		grantedBy = &actor.UserID
+	}
+
+	for capability, wantGranted := range granted {
+		_, err := s.overrides.Get(ctx, targetUserID, capability)
+		hasGrant := err == nil
+		if err != nil && !errors.Is(err, db.ErrPermissionOverrideNotFound) {
+			return fmt.Errorf("check %s override: %w", capability, err)
+		}
+		if wantGranted == hasGrant {
+			continue
+		}
+
+		detail := map[string]any{"capability": string(capability)}
+		if wantGranted {
+			var by string
+			if grantedBy != nil {
+				by = *grantedBy
+			}
+			if _, err := s.overrides.Grant(ctx, targetUserID, capability, by); err != nil {
+				return fmt.Errorf("grant %s: %w", capability, err)
+			}
+			if err := s.audit.Record(ctx, grantedBy, actor.IsSuperAdmin, "granted_capability", "user", targetUserID, detail); err != nil {
+				auditErr := fmt.Errorf("record audit: %w", err)
+				if revertErr := s.overrides.Revoke(ctx, targetUserID, capability); revertErr != nil {
+					s.logger.Printf("rbac: revert grant of %s for user %s after audit failure: %v", capability, targetUserID, revertErr)
+				}
+				return auditErr
+			}
+		} else {
+			if err := s.overrides.Revoke(ctx, targetUserID, capability); err != nil {
+				return fmt.Errorf("revoke %s: %w", capability, err)
+			}
+			if err := s.audit.Record(ctx, grantedBy, actor.IsSuperAdmin, "revoked_capability", "user", targetUserID, detail); err != nil {
+				auditErr := fmt.Errorf("record audit: %w", err)
+				var by string
+				if grantedBy != nil {
+					by = *grantedBy
+				}
+				if _, revertErr := s.overrides.Grant(ctx, targetUserID, capability, by); revertErr != nil {
+					s.logger.Printf("rbac: revert revoke of %s for user %s after audit failure: %v", capability, targetUserID, revertErr)
+				}
+				return auditErr
+			}
+		}
+	}
+	return nil
 }
 
 // CreateLocalAccount creates a new local-only account, if actor is

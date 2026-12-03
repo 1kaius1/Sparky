@@ -151,3 +151,66 @@ func TestPermissionOverrideRepository_Revoke_NeverGranted(t *testing.T) {
 		t.Errorf("Revoke() of a never-granted capability returned an error: %v", err)
 	}
 }
+
+// TestPermissionOverrideRepository_GrantAndGet_ManageProfileImage confirms
+// the manage_profile_image capability (migration
+// 000050_add_permission_capability_manage_profile_image) round-trips
+// through a real permission_capability enum column, not just
+// manage_model_store.
+func TestPermissionOverrideRepository_GrantAndGet_ManageProfileImage(t *testing.T) {
+	pool := newTestPool(t)
+	users := NewUserRepository(pool)
+	overrides := NewPermissionOverrideRepository(pool)
+	ctx := context.Background()
+
+	grantee := createTestUser(t, users, fmt.Sprintf("S-1-TEST-%s-grantee", t.Name()))
+	admin := createTestUser(t, users, fmt.Sprintf("S-1-TEST-%s-admin", t.Name()))
+
+	if _, err := overrides.Grant(ctx, grantee.ID, CapabilityManageProfileImage, admin.ID); err != nil {
+		t.Fatalf("Grant() error: %v", err)
+	}
+
+	got, err := overrides.Get(ctx, grantee.ID, CapabilityManageProfileImage)
+	if err != nil {
+		t.Fatalf("Get() error: %v", err)
+	}
+	if got.Capability != CapabilityManageProfileImage {
+		t.Errorf("Capability = %q, want %q", got.Capability, CapabilityManageProfileImage)
+	}
+}
+
+func TestPermissionOverrideRepository_ListGrants(t *testing.T) {
+	pool := newTestPool(t)
+	users := NewUserRepository(pool)
+	overrides := NewPermissionOverrideRepository(pool)
+	ctx := context.Background()
+
+	granteeA := createTestUser(t, users, fmt.Sprintf("S-1-TEST-%s-a", t.Name()))
+	granteeB := createTestUser(t, users, fmt.Sprintf("S-1-TEST-%s-b", t.Name()))
+	admin := createTestUser(t, users, fmt.Sprintf("S-1-TEST-%s-admin", t.Name()))
+
+	if _, err := overrides.Grant(ctx, granteeA.ID, CapabilityManageModelStore, admin.ID); err != nil {
+		t.Fatalf("Grant() error: %v", err)
+	}
+	if _, err := overrides.Grant(ctx, granteeB.ID, CapabilityManageProfileImage, admin.ID); err != nil {
+		t.Fatalf("Grant() error: %v", err)
+	}
+
+	grants, err := overrides.ListGrants(ctx)
+	if err != nil {
+		t.Fatalf("ListGrants() error: %v", err)
+	}
+
+	found := map[string]Capability{}
+	for _, g := range grants {
+		if g.UserID == granteeA.ID || g.UserID == granteeB.ID {
+			found[g.UserID] = g.Capability
+		}
+	}
+	if found[granteeA.ID] != CapabilityManageModelStore {
+		t.Errorf("granteeA's capability = %q, want %q", found[granteeA.ID], CapabilityManageModelStore)
+	}
+	if found[granteeB.ID] != CapabilityManageProfileImage {
+		t.Errorf("granteeB's capability = %q, want %q", found[granteeB.ID], CapabilityManageProfileImage)
+	}
+}

@@ -191,10 +191,12 @@ func profileFormAPI(t *testing.T, editor *fakeProfileEditor) *API {
 
 // Host-level inputs are shown to an Admin and not rendered at all for a
 // PowerDev; the container-level ones, the environment and the general section
-// are shown to both.
+// are shown to both. The image field is excluded from "shared" here - it has
+// its own, separate manage_profile_image gate (TestHandleNewProfileForm_Image*
+// below), not simulated by this test's plain fakeProfileEditor.
 func TestHandleNewProfileForm_HostAccessInputsAreAdminOnly(t *testing.T) {
 	hostInputs := []string{`name="privileged"`, `name="mounts"`, `name="devices"`, `name="cap_add"`, `name="ulimits"`, `name="pid_mode"`, `name="security_opt"`}
-	shared := []string{`name="env"`, `name="shm_size_gb"`, `name="ipc_mode"`, `name="network_mode"`, `name="entrypoint"`, `name="memory_gb"`, `name="init"`, `name="image"`, `name="engine_params"`}
+	shared := []string{`name="env"`, `name="shm_size_gb"`, `name="ipc_mode"`, `name="network_mode"`, `name="entrypoint"`, `name="memory_gb"`, `name="init"`, `name="engine_params"`}
 
 	for user, wantHost := range map[string]bool{"pd-1": false, "ad-1": true} {
 		api := profileFormAPI(t, &fakeProfileEditor{})
@@ -215,6 +217,72 @@ func TestHandleNewProfileForm_HostAccessInputsAreAdminOnly(t *testing.T) {
 				t.Errorf("%s: host-level input %s present = %v, want %v", user, in, got, wantHost)
 			}
 		}
+	}
+}
+
+// The image field is editable when the profile editor reports the viewer may
+// set a custom image (CanSetProfileImage), and read-only otherwise - driven
+// entirely by profileFormPageData.CanSetImage, not by tier.
+func TestHandleNewProfileForm_Image_EditableWhenPermitted(t *testing.T) {
+	api := profileFormAPI(t, &fakeProfileEditor{canSetImage: true})
+	req := newAuthenticatedRequest(t, http.MethodGet, "/profiles/new", "pd-1")
+	rec := httptest.NewRecorder()
+	api.Router().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d (%s)", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, `name="image"`) {
+		t.Errorf("form is missing an editable image input: %s", body)
+	}
+	if strings.Contains(body, `id="image" value="" disabled`) || strings.Contains(body, `id="image" disabled`) {
+		t.Errorf("image input is disabled despite CanSetProfileImage=true: %s", body)
+	}
+}
+
+func TestHandleNewProfileForm_Image_ReadOnlyWhenNotPermitted(t *testing.T) {
+	api := profileFormAPI(t, &fakeProfileEditor{canSetImage: false, defaultImage: "vllm/vllm-openai:latest"})
+	req := newAuthenticatedRequest(t, http.MethodGet, "/profiles/new", "pd-1")
+	rec := httptest.NewRecorder()
+	api.Router().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d (%s)", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	if strings.Contains(body, `name="image"`) {
+		t.Errorf("form offers an editable image input despite CanSetProfileImage=false: %s", body)
+	}
+	if !strings.Contains(body, `id="image" value="vllm/vllm-openai:latest" disabled`) {
+		t.Errorf("read-only image input does not show the engine's default: %s", body)
+	}
+}
+
+func TestHandleEditProfileForm_Image_ReadOnlyShowsStoredValueNotDefault(t *testing.T) {
+	image := "nvcr.io/nvidia/vllm:26.06-py3"
+	editor := &fakeProfileEditor{
+		getResult:    &db.Profile{ID: "profile-1", EngineType: db.ProfileEngineVLLM, Image: &image},
+		canSetImage:  false,
+		defaultImage: "vllm/vllm-openai:latest",
+	}
+	api := profileFormAPI(t, editor)
+	req := newAuthenticatedRequest(t, http.MethodGet, "/profiles/profile-1/edit", "pd-1")
+	rec := httptest.NewRecorder()
+	api.Router().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d (%s)", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	if strings.Contains(body, `name="image"`) {
+		t.Errorf("form offers an editable image input despite CanSetProfileImage=false: %s", body)
+	}
+	if !strings.Contains(body, `id="image" value="nvcr.io/nvidia/vllm:26.06-py3" disabled`) {
+		t.Errorf("read-only image input does not show the profile's own stored image: %s", body)
+	}
+	if strings.Contains(body, `value="vllm/vllm-openai:latest"`) {
+		t.Errorf("read-only image input shows the engine default instead of the stored custom image: %s", body)
 	}
 }
 

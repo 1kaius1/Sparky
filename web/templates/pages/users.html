@@ -13,6 +13,7 @@
       <th>Elevated by</th>
       <th>Elevated at</th>
       <th>Change tier</th>
+      <th>Capabilities</th>
       <th>Reset password</th>
       <th>Set email</th>
     </tr>
@@ -37,6 +38,18 @@
         {{end}}
       </td>
       <td>
+        {{if .Capabilities}}
+        <form hx-post="/users/{{.ID}}/capabilities" hx-swap="none" data-toast="Capabilities updated for {{.DisplayName}}">
+          {{range .Capabilities}}
+          <label><input type="checkbox" name="capabilities" value="{{.Name}}" {{if .Granted}}checked{{end}}> {{.Label}}</label><br>
+          {{end}}
+          <button type="submit">Save</button>
+        </form>
+        {{else if eq .Tier "admin"}}
+        <small>all capabilities (implicit)</small>
+        {{end}}
+      </td>
+      <td>
         {{if .IsLocalAccount}}
         <form hx-post="/users/{{.ID}}/local/reset-password" hx-swap="none" data-toast="Password reset for {{.DisplayName}}">
           <input type="password" name="password" placeholder="new password" autocomplete="new-password" required>
@@ -58,7 +71,7 @@
       </td>
     </tr>
     {{else}}
-    <tr><td colspan="9" class="empty">No users yet.</td></tr>
+    <tr><td colspan="10" class="empty">No users yet.</td></tr>
     {{end}}
   </tbody>
 </table>
