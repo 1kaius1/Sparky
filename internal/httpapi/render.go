@@ -123,7 +123,7 @@ func loadPageTemplates() (map[string]*template.Template, error) {
 // name via renderPartial. Fragments are standalone - no base layout - and
 // each file defines a template named after itself.
 func loadPartialTemplates() (map[string]*template.Template, error) {
-	names := []string{"estimate_size", "peer_options", "connectivity", "profile_inventory_options", "scan_results", "alerts_badge", "ad_group_results", "stale_scan", "stale_row_result"}
+	names := []string{"estimate_size", "peer_options", "connectivity", "profile_inventory_options", "profile_engine_params_section", "scan_results", "alerts_badge", "ad_group_results", "stale_scan", "stale_row_result"}
 	result := make(map[string]*template.Template, len(names))
 	for _, name := range names {
 		t, err := template.ParseFS(web.FS, "templates/partials/"+name+".html")

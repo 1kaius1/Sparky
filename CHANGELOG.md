@@ -327,6 +327,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   as a side effect, since no grant UI existed for either capability before this.
   Granting or revoking a capability is audited (`granted_capability`/
   `revoked_capability`). `VERSION` bumped to `0.2.23`.
+- Model profiles: a vLLM profile's `engine_params` is now set from a typed
+  catalog of vLLM's own `vllm serve` flags (234 of them, pinned to vLLM
+  v0.34.0), not a raw JSON textarea - one labeled field per flag, grouped
+  into collapsible sections matching vLLM's own config groups (ModelConfig,
+  ParallelConfig, CacheConfig, and so on), with real validation (type,
+  choices, and the handful of numeric ranges confirmed against a real
+  launch) at profile-save time instead of only at launch. llama.cpp
+  profiles are unaffected - they keep the existing raw JSON textarea; their
+  own flag catalog is a separate, later PR. The catalog is generated from
+  vLLM's own published docs by a new script, `scripts/gen_vllm_catalog.py`
+  (reviewed by hand before each commit, not run automatically), reusable
+  for a future vLLM version bump or as the template for llama.cpp's own
+  catalog. **Behavior changes for an existing vLLM profile, on its next
+  edit and save only** (an already-running or already-saved profile is
+  untouched): `extra_args` can no longer repeat a flag that now has its own
+  typed key (closing the "two conflicting values, the later one silently
+  wins" footgun that already existed for the handful of flags with a typed
+  key before this); `dtype`, `quantization`, `kv_cache_dtype` and
+  `tool_call_parser` now reach the engine as `--flag=value` (one argument)
+  instead of two, which vLLM's own CLI parser reads identically; and
+  `enable_chunked_prefill: false` now emits the real `--disable-chunked-prefill`
+  vLLM's current docs confirm exists, rather than being silently omitted as
+  if unset. No database or `SCHEMA.md` change - `engine_params` is already
+  opaque JSONB; this is a Go validation/build-logic and form change only.
+  `VERSION` bumped to `0.2.24`.
 
 ### Fixed
 - Agent: a bare-metal engine's output is now a durable, rotating file

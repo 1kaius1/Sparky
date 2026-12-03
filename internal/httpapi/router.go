@@ -374,6 +374,10 @@ func (a *API) Router() http.Handler {
 	// present-status Inventory entries, refreshed whenever target_node_id
 	// changes (PLANNING.md's Models redesign PR 9).
 	r.With(a.RequireSession).Get("/profiles/inventory-options", a.handleProfileInventoryOptions)
+	// The create/edit form's engine_type-driven engine params section -
+	// the vLLM flag catalog for vllm, the unchanged raw JSON textarea for
+	// every other engine type (PLANNING.md's 2026-12-02 Decisions Log entry).
+	r.With(a.RequireSession).Get("/profiles/engine-params-section", a.handleProfileEngineParamsSection)
 	// profiles.Service.DeleteProfile existed fully gated and audited since
 	// before this redesign - only this route and its confirm-then-POST
 	// form on profiles.html were ever missing.
