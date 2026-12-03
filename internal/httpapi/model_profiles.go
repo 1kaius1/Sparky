@@ -31,6 +31,11 @@ type profileEditor interface {
 	UpdateProfile(ctx context.Context, actor rbac.Actor, params profiles.UpdateParams) (*db.Profile, error)
 	GetProfile(ctx context.Context, id string) (*db.Profile, error)
 	DeleteProfile(ctx context.Context, actor rbac.Actor, id string) error
+
+	// CanSetProfileImage and DefaultImageFor back the image field's
+	// editable-vs-read-only rendering - see canSetProfileImage below.
+	CanSetProfileImage(ctx context.Context, actor rbac.Actor) (bool, error)
+	DefaultImageFor(engineType db.ProfileEngineType) (string, error)
 }
 
 // profileEngineTypeOptions is every engine type the create/edit form
@@ -252,6 +257,17 @@ type profileFormPageData struct {
 	// else those inputs are not rendered at all, and an edit keeps what an
 	// Admin set (profiles.Service.resolve).
 	CanSetHostOptions bool
+
+	// CanSetImage shows the image field as an editable text input -
+	// profiles.Service.CanSetProfileImage (Admin, SuperAdmin, or a PowerDev
+	// granted manage_profile_image). For anyone else the field is rendered
+	// disabled instead (DefaultImage below), and an edit keeps what the
+	// profile already has (profiles.Service.resolve).
+	CanSetImage bool
+	// DefaultImage is the selected engine type's own default container
+	// image, shown in the disabled field when Form.Image is empty (create,
+	// or a profile that never had a custom image) - CanSetImage false only.
+	DefaultImage string
 }
 
 type nodeOption struct {
@@ -428,6 +444,8 @@ func (a *API) renderProfileFormError(w http.ResponseWriter, r *http.Request, isE
 	a.render(w, r, "profile_form", title, profileFormPageData{
 		Error: errMsg, Form: form, Nodes: nodeOpts, EngineTypes: profileEngineTypeOptions, IsEdit: isEdit, ProfileID: profileID,
 		CanSetHostOptions: a.canSetHostOptions(r.Context()),
+		CanSetImage:       a.canSetProfileImage(r.Context()),
+		DefaultImage:      a.defaultImageForForm(form.EngineType),
 	})
 }
 
@@ -442,6 +460,50 @@ func (a *API) canSetHostOptions(ctx context.Context) bool {
 	}
 	actor, err := a.actorFromIdentity(ctx, identity)
 	return err == nil && rbac.CanSetHostContainerOptions(actor)
+}
+
+// canSetProfileImage reports whether the signed-in viewer may set a custom
+// container image, for the form's sake - same self-resolving shape as
+// canSetHostOptions, except the real check needs a DB round trip (the
+// permission-override lookup for a PowerDev actor), so it goes through
+// profileEditor.CanSetProfileImage rather than a bare rbac function. An
+// actor that cannot be resolved, or whose override lookup fails, is
+// treated as unable to: the field then renders disabled, and the service
+// refuses the submission regardless.
+func (a *API) canSetProfileImage(ctx context.Context) bool {
+	identity, ok := IdentityFromContext(ctx)
+	if !ok {
+		return false
+	}
+	actor, err := a.actorFromIdentity(ctx, identity)
+	if err != nil {
+		return false
+	}
+	canSet, err := a.profileEditor.CanSetProfileImage(ctx, actor)
+	if err != nil {
+		a.logger.Printf("httpapi: check manage_profile_image override: %v", err)
+		return false
+	}
+	return canSet
+}
+
+// defaultImageForForm resolves the default container image to show in a
+// read-only image field, for whichever engine type is selected -
+// engineType if non-empty (the submitted/prefilled form value), else the
+// first offered engine type (a fresh new-profile GET, matching the
+// browser's own default <select> selection). Logs and returns "" on a
+// lookup failure - the disabled field then just shows nothing, better than
+// failing the whole page render over a cosmetic default.
+func (a *API) defaultImageForForm(engineType string) string {
+	if engineType == "" && len(profileEngineTypeOptions) > 0 {
+		engineType = profileEngineTypeOptions[0]
+	}
+	image, err := a.profileEditor.DefaultImageFor(db.ProfileEngineType(engineType))
+	if err != nil {
+		a.logger.Printf("httpapi: resolve default image for engine type %s: %v", engineType, err)
+		return ""
+	}
+	return image
 }
 
 func (a *API) handleNewProfileForm(w http.ResponseWriter, r *http.Request) {
@@ -474,6 +536,8 @@ func (a *API) handleNewProfileForm(w http.ResponseWriter, r *http.Request) {
 	a.render(w, r, "profile_form", "New model profile", profileFormPageData{
 		Nodes: nodeOpts, EngineTypes: profileEngineTypeOptions,
 		CanSetHostOptions: rbac.CanSetHostContainerOptions(actor),
+		CanSetImage:       a.canSetProfileImage(ctx),
+		DefaultImage:      a.defaultImageForForm(""),
 	})
 }
 
@@ -520,6 +584,8 @@ func (a *API) handleEditProfileForm(w http.ResponseWriter, r *http.Request) {
 		Form: profileFormValuesFromProfile(p), Nodes: nodeOpts, EngineTypes: profileEngineTypeOptions,
 		IsEdit: true, ProfileID: id,
 		CanSetHostOptions: rbac.CanSetHostContainerOptions(actor),
+		CanSetImage:       a.canSetProfileImage(ctx),
+		DefaultImage:      a.defaultImageForForm(string(p.EngineType)),
 	})
 }
 

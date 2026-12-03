@@ -45,6 +45,7 @@ type API struct {
 	audit                auditLister
 	userRoster           userRoster
 	elevator             userElevator
+	capabilities         capabilityGranter
 	localAccounts        localAccountManager
 	selfAccount          selfAccountManager
 	settings             settingsViewer
@@ -173,7 +174,7 @@ type API struct {
 // build-time bug, caught here rather than surfacing as a broken page on
 // first request.
 func New(loginService *LoginService, localLoginService *LocalLoginService, breakGlassLoginService *BreakGlassLoginService, breakGlassStore breakGlassStore, breakGlassAllowedIPs string, breakGlassLoginPath string, authRateLimitMaxAttempts int, authRateLimitWindow time.Duration, authRecheckInterval time.Duration, sessionSecret string, agentConn http.Handler,
-	nodes nodeLister, registrar nodeRegistrar, profiles profileLister, profileEditorSvc profileEditor, instances instanceLister, launcher instanceLauncher, transfers transferLister, transferInitiatorSvc transferInitiator, users userLister, auditLog auditLister, roster userRoster, elevator userElevator, localAccountsSvc localAccountManager, selfAccountSvc selfAccountManager, settingsSvc settingsViewer, themeSettingsSvc themeSettingsReader, metricsSvc metricsLister, eventsSource eventSource, engineProvisionerSvc engineProvisioner, engineTransfersSvc engineTransferLister, engineInventorySvc engineInventoryLister, inventorySvc inventoryLister, sizeEstimatorSvc sizeEstimator, containerLogsSvc containerLogViewer, alertsSvc alertManager, groupsSvc groupManager, scheduleSvc scheduleManager, staleContainersSvc staleContainerManager, emailSvc emailManager, logger *log.Logger) (*API, error) {
+	nodes nodeLister, registrar nodeRegistrar, profiles profileLister, profileEditorSvc profileEditor, instances instanceLister, launcher instanceLauncher, transfers transferLister, transferInitiatorSvc transferInitiator, users userLister, auditLog auditLister, roster userRoster, elevator userElevator, capabilitiesSvc capabilityGranter, localAccountsSvc localAccountManager, selfAccountSvc selfAccountManager, settingsSvc settingsViewer, themeSettingsSvc themeSettingsReader, metricsSvc metricsLister, eventsSource eventSource, engineProvisionerSvc engineProvisioner, engineTransfersSvc engineTransferLister, engineInventorySvc engineInventoryLister, inventorySvc inventoryLister, sizeEstimatorSvc sizeEstimator, containerLogsSvc containerLogViewer, alertsSvc alertManager, groupsSvc groupManager, scheduleSvc scheduleManager, staleContainersSvc staleContainerManager, emailSvc emailManager, logger *log.Logger) (*API, error) {
 	templates, err := loadPageTemplates()
 	if err != nil {
 		return nil, fmt.Errorf("load page templates: %w", err)
@@ -216,6 +217,7 @@ func New(loginService *LoginService, localLoginService *LocalLoginService, break
 		audit:                  auditLog,
 		userRoster:             roster,
 		elevator:               elevator,
+		capabilities:           capabilitiesSvc,
 		localAccounts:          localAccountsSvc,
 		selfAccount:            selfAccountSvc,
 		settings:               settingsSvc,
@@ -472,6 +474,10 @@ func (a *API) Router() http.Handler {
 	// every other Admin-floor page above - RequireSession only confirms a
 	// session exists.
 	r.With(a.RequireSession, a.RequireCSRF).Post("/users/{id}/tier", a.handleElevateUser)
+	// The capability grant/revoke form's own RBAC decision happens inside
+	// handleSetCapabilityGrant via rbac.Service.SetCapabilityGrants, same
+	// reasoning as the tier-change route above.
+	r.With(a.RequireSession, a.RequireCSRF).Post("/users/{id}/capabilities", a.handleSetCapabilityGrant)
 	// The create-local-account form's own RBAC gate (rbac.CanCreateLocalAccount)
 	// is checked directly in both handlers - GET to decide whether to show
 	// the form at all, POST (via rbac.Service.CreateLocalAccount) as the

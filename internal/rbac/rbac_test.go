@@ -405,6 +405,57 @@ func TestCanManageModelStore(t *testing.T) {
 	}
 }
 
+func TestCanFreeTypeProfileImage(t *testing.T) {
+	tests := []struct {
+		actor       Actor
+		hasOverride bool
+		want        bool
+	}{
+		{Actor{IsSuperAdmin: true}, false, true},
+		{Actor{IsSuperAdmin: true}, true, true},
+		{Actor{Tier: db.TierAdmin}, false, true},
+		{Actor{Tier: db.TierAdmin}, true, true},
+		{Actor{Tier: db.TierPowerDev}, true, true},
+		{Actor{Tier: db.TierPowerDev}, false, false},
+		{Actor{Tier: db.TierDeveloper}, true, false},
+		{Actor{Tier: db.TierDeveloper}, false, false},
+		{Actor{Tier: db.TierReadOnly}, true, false},
+		{Actor{Tier: db.TierReadOnly}, false, false},
+	}
+
+	for _, tt := range tests {
+		name := fmt.Sprintf("tier=%s,superadmin=%v,override=%v", tt.actor.Tier, tt.actor.IsSuperAdmin, tt.hasOverride)
+		t.Run(name, func(t *testing.T) {
+			got := CanFreeTypeProfileImage(tt.actor, tt.hasOverride)
+			if got != tt.want {
+				t.Errorf("CanFreeTypeProfileImage() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestCanManageCapabilityGrants(t *testing.T) {
+	tests := []struct {
+		actor Actor
+		want  bool
+	}{
+		{Actor{IsSuperAdmin: true}, true},
+		{Actor{Tier: db.TierAdmin}, true},
+		{Actor{Tier: db.TierPowerDev}, false},
+		{Actor{Tier: db.TierDeveloper}, false},
+		{Actor{Tier: db.TierReadOnly}, false},
+	}
+
+	for _, tt := range tests {
+		name := fmt.Sprintf("tier=%s,superadmin=%v", tt.actor.Tier, tt.actor.IsSuperAdmin)
+		t.Run(name, func(t *testing.T) {
+			if got := CanManageCapabilityGrants(tt.actor); got != tt.want {
+				t.Errorf("CanManageCapabilityGrants() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestCanManageGroupsAndLocalMembers(t *testing.T) {
 	tests := []struct {
 		actor        Actor

@@ -315,6 +315,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   server's database migrations together with the server, and the agents
   before the server (see the health-resume entry under Fixed): a Dead report
   from a new agent is simply ignored by an older server, which logs it.
+- Model profiles: a profile's container image override is now Admin and
+  SuperAdmin only, with a PowerDev-specific grant (`manage_profile_image`,
+  migration `000050`) the same shape as the existing model-store download/delete
+  grant - a PowerDev without it sees the field disabled, showing the engine
+  type's own default image (or the profile's existing custom image, if an Admin
+  already set one), and submitting the form never changes it. This also builds
+  the Users & permissions page's first capability grant/revoke UI, which now
+  covers both `manage_model_store` and `manage_profile_image` together - closing
+  the long-standing "Per-user PowerDev download/delete grant in active use" gap
+  as a side effect, since no grant UI existed for either capability before this.
+  Granting or revoking a capability is audited (`granted_capability`/
+  `revoked_capability`). `VERSION` bumped to `0.2.23`.
 
 ### Fixed
 - Agent: a bare-metal engine's output is now a durable, rotating file

@@ -67,6 +67,13 @@ type Adapter interface {
 	// itself, not derived from a given profile's params.
 	RequiresFullGPUResidency() bool
 
+	// DefaultImage returns this engine type's own default container
+	// image - the one BuildLaunchSpec uses when a profile's Image field
+	// is nil/empty (SCHEMA.md Model profiles). Exported so
+	// internal/profiles can show it on the profile form for an actor who
+	// may not free-type a different one - rbac.CanFreeTypeProfileImage.
+	DefaultImage() string
+
 	// ValidateParams checks that params is well-formed for this engine.
 	// Unknown keys are rejected - a key this engine type doesn't
 	// recognize is treated as a mistake (a typo, a flag meant for a

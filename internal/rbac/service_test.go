@@ -20,6 +20,71 @@ func testLogger() *log.Logger {
 	return log.New(&bytes.Buffer{}, "", 0)
 }
 
+// fakeOverrideStore implements overrideStore for tests without a real
+// Postgres, storing grants in memory - same pattern as fakeUserStore.
+type fakeOverrideStore struct {
+	grants map[string]map[db.Capability]bool // userID -> capability -> granted
+
+	getErr    error
+	grantErr  error
+	revokeErr error
+	listErr   error
+
+	grantCalls  []string // "userID:capability"
+	revokeCalls []string
+}
+
+func (f *fakeOverrideStore) Get(_ context.Context, userID string, capability db.Capability) (*db.PermissionOverride, error) {
+	if f.getErr != nil {
+		return nil, f.getErr
+	}
+	if f.grants != nil && f.grants[userID][capability] {
+		return &db.PermissionOverride{UserID: userID, Capability: capability}, nil
+	}
+	return nil, db.ErrPermissionOverrideNotFound
+}
+
+func (f *fakeOverrideStore) Grant(_ context.Context, userID string, capability db.Capability, grantedBy string) (*db.PermissionOverride, error) {
+	if f.grantErr != nil {
+		return nil, f.grantErr
+	}
+	f.grantCalls = append(f.grantCalls, userID+":"+string(capability))
+	if f.grants == nil {
+		f.grants = map[string]map[db.Capability]bool{}
+	}
+	if f.grants[userID] == nil {
+		f.grants[userID] = map[db.Capability]bool{}
+	}
+	f.grants[userID][capability] = true
+	return &db.PermissionOverride{UserID: userID, Capability: capability, GrantedBy: grantedBy}, nil
+}
+
+func (f *fakeOverrideStore) Revoke(_ context.Context, userID string, capability db.Capability) error {
+	if f.revokeErr != nil {
+		return f.revokeErr
+	}
+	f.revokeCalls = append(f.revokeCalls, userID+":"+string(capability))
+	if f.grants != nil && f.grants[userID] != nil {
+		delete(f.grants[userID], capability)
+	}
+	return nil
+}
+
+func (f *fakeOverrideStore) ListGrants(_ context.Context) ([]*db.PermissionOverride, error) {
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
+	var out []*db.PermissionOverride
+	for userID, caps := range f.grants {
+		for capability, granted := range caps {
+			if granted {
+				out = append(out, &db.PermissionOverride{UserID: userID, Capability: capability})
+			}
+		}
+	}
+	return out, nil
+}
+
 // fakeAuditRecorder implements auditRecorder for tests without a real
 // Postgres - same pattern as fakeUserStore.
 type fakeAuditRecorder struct {
@@ -202,7 +267,7 @@ func TestService_ElevateTier_PermittedByAdmin(t *testing.T) {
 	target := &db.User{ID: "target-1", Tier: db.TierReadOnly}
 	store := newFakeUserStore(target)
 	audit := &fakeAuditRecorder{}
-	svc := NewService(store, audit, testLogger())
+	svc := NewService(store, &fakeOverrideStore{}, audit, testLogger())
 	actor := Actor{Tier: db.TierAdmin, UserID: "admin-1"}
 
 	err := svc.ElevateTier(context.Background(), actor, "target-1", db.TierDeveloper)
@@ -238,7 +303,7 @@ func TestService_ElevateTier_PermittedBySuperAdmin_NilElevatedBy(t *testing.T) {
 	target := &db.User{ID: "target-1", Tier: db.TierReadOnly}
 	store := newFakeUserStore(target)
 	audit := &fakeAuditRecorder{}
-	svc := NewService(store, audit, testLogger())
+	svc := NewService(store, &fakeOverrideStore{}, audit, testLogger())
 	actor := Actor{IsSuperAdmin: true}
 
 	// SuperAdmin can jump straight to Admin - something no regular Admin
@@ -272,7 +337,7 @@ func TestService_ElevateTier_NotPermitted(t *testing.T) {
 	target := &db.User{ID: "target-1", Tier: db.TierReadOnly}
 	store := newFakeUserStore(target)
 	audit := &fakeAuditRecorder{}
-	svc := NewService(store, audit, testLogger())
+	svc := NewService(store, &fakeOverrideStore{}, audit, testLogger())
 	actor := Actor{Tier: db.TierAdmin, UserID: "admin-1"}
 
 	// Read-only -> PowerDev skips a step; not even an Admin can do this.
@@ -291,7 +356,7 @@ func TestService_ElevateTier_NotPermitted(t *testing.T) {
 func TestService_ElevateTier_TargetNotFound(t *testing.T) {
 	store := newFakeUserStore()
 	audit := &fakeAuditRecorder{}
-	svc := NewService(store, audit, testLogger())
+	svc := NewService(store, &fakeOverrideStore{}, audit, testLogger())
 	actor := Actor{IsSuperAdmin: true}
 
 	err := svc.ElevateTier(context.Background(), actor, "does-not-exist", db.TierAdmin)
@@ -308,7 +373,7 @@ func TestService_ElevateTier_UpdateFails(t *testing.T) {
 	store := newFakeUserStore(target)
 	store.updateTierErr = errors.New("database unreachable")
 	audit := &fakeAuditRecorder{}
-	svc := NewService(store, audit, testLogger())
+	svc := NewService(store, &fakeOverrideStore{}, audit, testLogger())
 	actor := Actor{IsSuperAdmin: true}
 
 	err := svc.ElevateTier(context.Background(), actor, "target-1", db.TierDeveloper)
@@ -327,7 +392,7 @@ func TestService_ElevateTier_AuditFailurePropagates(t *testing.T) {
 	target := &db.User{ID: "target-1", Tier: db.TierReadOnly}
 	store := newFakeUserStore(target)
 	audit := &fakeAuditRecorder{recordErr: errors.New("database unreachable")}
-	svc := NewService(store, audit, testLogger())
+	svc := NewService(store, &fakeOverrideStore{}, audit, testLogger())
 	actor := Actor{IsSuperAdmin: true}
 
 	err := svc.ElevateTier(context.Background(), actor, "target-1", db.TierDeveloper)
@@ -364,7 +429,7 @@ func TestService_ElevateTier_AuditFailure_RevertAlsoFails_StillReturnsAuditError
 	store.updateTierErr = errors.New("database unreachable")
 	store.updateTierFailAfter = 1
 	audit := &fakeAuditRecorder{recordErr: errors.New("audit database unreachable")}
-	svc := NewService(store, audit, testLogger())
+	svc := NewService(store, &fakeOverrideStore{}, audit, testLogger())
 	actor := Actor{IsSuperAdmin: true}
 
 	err := svc.ElevateTier(context.Background(), actor, "target-1", db.TierDeveloper)
@@ -381,7 +446,7 @@ func TestService_ListUsers_PermittedForAdmin(t *testing.T) {
 		&db.User{ID: "user-1", DisplayName: "Jane Admin", Tier: db.TierAdmin},
 		&db.User{ID: "user-2", DisplayName: "Sam Developer", Tier: db.TierDeveloper},
 	)
-	svc := NewService(store, &fakeAuditRecorder{}, testLogger())
+	svc := NewService(store, &fakeOverrideStore{}, &fakeAuditRecorder{}, testLogger())
 	actor := Actor{Tier: db.TierAdmin, UserID: "user-1"}
 
 	users, err := svc.ListUsers(context.Background(), actor)
@@ -395,7 +460,7 @@ func TestService_ListUsers_PermittedForAdmin(t *testing.T) {
 
 func TestService_ListUsers_PermittedForSuperAdmin(t *testing.T) {
 	store := newFakeUserStore(&db.User{ID: "user-1", Tier: db.TierReadOnly})
-	svc := NewService(store, &fakeAuditRecorder{}, testLogger())
+	svc := NewService(store, &fakeOverrideStore{}, &fakeAuditRecorder{}, testLogger())
 	actor := Actor{IsSuperAdmin: true}
 
 	users, err := svc.ListUsers(context.Background(), actor)
@@ -409,7 +474,7 @@ func TestService_ListUsers_PermittedForSuperAdmin(t *testing.T) {
 
 func TestService_ListUsers_NotPermittedBelowAdmin(t *testing.T) {
 	store := newFakeUserStore(&db.User{ID: "user-1", Tier: db.TierPowerDev})
-	svc := NewService(store, &fakeAuditRecorder{}, testLogger())
+	svc := NewService(store, &fakeOverrideStore{}, &fakeAuditRecorder{}, testLogger())
 	actor := Actor{Tier: db.TierPowerDev, UserID: "user-1"}
 
 	_, err := svc.ListUsers(context.Background(), actor)
@@ -421,7 +486,7 @@ func TestService_ListUsers_NotPermittedBelowAdmin(t *testing.T) {
 func TestService_ListUsers_StoreFailurePropagates(t *testing.T) {
 	store := newFakeUserStore()
 	store.listErr = errors.New("database unreachable")
-	svc := NewService(store, &fakeAuditRecorder{}, testLogger())
+	svc := NewService(store, &fakeOverrideStore{}, &fakeAuditRecorder{}, testLogger())
 	actor := Actor{IsSuperAdmin: true}
 
 	_, err := svc.ListUsers(context.Background(), actor)
@@ -433,10 +498,151 @@ func TestService_ListUsers_StoreFailurePropagates(t *testing.T) {
 	}
 }
 
+func TestService_ListCapabilityGrants_PermittedForAdmin(t *testing.T) {
+	overrides := &fakeOverrideStore{grants: map[string]map[db.Capability]bool{
+		"pd-1": {db.CapabilityManageModelStore: true},
+		"pd-2": {db.CapabilityManageProfileImage: true},
+	}}
+	svc := NewService(newFakeUserStore(), overrides, &fakeAuditRecorder{}, testLogger())
+
+	grants, err := svc.ListCapabilityGrants(context.Background(), Actor{Tier: db.TierAdmin, UserID: "admin-1"})
+	if err != nil {
+		t.Fatalf("ListCapabilityGrants() error: %v", err)
+	}
+	if !grants["pd-1"][db.CapabilityManageModelStore] {
+		t.Error("pd-1 should show manage_model_store granted")
+	}
+	if grants["pd-1"][db.CapabilityManageProfileImage] {
+		t.Error("pd-1 should not show manage_profile_image granted")
+	}
+	if !grants["pd-2"][db.CapabilityManageProfileImage] {
+		t.Error("pd-2 should show manage_profile_image granted")
+	}
+}
+
+func TestService_ListCapabilityGrants_NotPermittedBelowAdmin(t *testing.T) {
+	svc := NewService(newFakeUserStore(), &fakeOverrideStore{}, &fakeAuditRecorder{}, testLogger())
+
+	_, err := svc.ListCapabilityGrants(context.Background(), Actor{Tier: db.TierPowerDev, UserID: "pd-1"})
+	if !errors.Is(err, ErrNotPermitted) {
+		t.Errorf("ListCapabilityGrants() error = %v, want ErrNotPermitted", err)
+	}
+}
+
+func TestService_SetCapabilityGrants_NotPermittedBelowAdmin(t *testing.T) {
+	overrides := &fakeOverrideStore{}
+	svc := NewService(newFakeUserStore(), overrides, &fakeAuditRecorder{}, testLogger())
+
+	err := svc.SetCapabilityGrants(context.Background(), Actor{Tier: db.TierPowerDev, UserID: "pd-1"}, "target-1", map[db.Capability]bool{db.CapabilityManageModelStore: true})
+	if !errors.Is(err, ErrNotPermitted) {
+		t.Errorf("SetCapabilityGrants() error = %v, want ErrNotPermitted", err)
+	}
+	if len(overrides.grantCalls) != 0 {
+		t.Error("Grant was called despite a not-permitted actor")
+	}
+}
+
+func TestService_SetCapabilityGrants_GrantsNewCapability(t *testing.T) {
+	overrides := &fakeOverrideStore{}
+	audit := &fakeAuditRecorder{}
+	svc := NewService(newFakeUserStore(), overrides, audit, testLogger())
+	actor := Actor{Tier: db.TierAdmin, UserID: "admin-1"}
+
+	err := svc.SetCapabilityGrants(context.Background(), actor, "target-1", map[db.Capability]bool{db.CapabilityManageProfileImage: true})
+	if err != nil {
+		t.Fatalf("SetCapabilityGrants() error: %v", err)
+	}
+	if !overrides.grants["target-1"][db.CapabilityManageProfileImage] {
+		t.Error("manage_profile_image was not granted")
+	}
+	if len(audit.calls) != 1 || audit.calls[0].action != "granted_capability" {
+		t.Fatalf("audit calls = %+v, want one granted_capability entry", audit.calls)
+	}
+	if audit.calls[0].objectID != "target-1" || audit.calls[0].detail["capability"] != "manage_profile_image" {
+		t.Errorf("audit call = %+v, want object target-1 and detail capability=manage_profile_image", audit.calls[0])
+	}
+}
+
+func TestService_SetCapabilityGrants_RevokesExistingCapability(t *testing.T) {
+	overrides := &fakeOverrideStore{grants: map[string]map[db.Capability]bool{"target-1": {db.CapabilityManageModelStore: true}}}
+	audit := &fakeAuditRecorder{}
+	svc := NewService(newFakeUserStore(), overrides, audit, testLogger())
+	actor := Actor{Tier: db.TierAdmin, UserID: "admin-1"}
+
+	err := svc.SetCapabilityGrants(context.Background(), actor, "target-1", map[db.Capability]bool{db.CapabilityManageModelStore: false})
+	if err != nil {
+		t.Fatalf("SetCapabilityGrants() error: %v", err)
+	}
+	if overrides.grants["target-1"][db.CapabilityManageModelStore] {
+		t.Error("manage_model_store was not revoked")
+	}
+	if len(audit.calls) != 1 || audit.calls[0].action != "revoked_capability" {
+		t.Fatalf("audit calls = %+v, want one revoked_capability entry", audit.calls)
+	}
+}
+
+// TestService_SetCapabilityGrants_NoOpResubmission_ProducesNoAuditEntries
+// confirms resubmitting the same checked state as the Users page's grant
+// form would (every known capability re-posted with its current state) is
+// a no-op: no Grant/Revoke call, and critically no audit entry, since
+// nothing actually changed.
+func TestService_SetCapabilityGrants_NoOpResubmission_ProducesNoAuditEntries(t *testing.T) {
+	overrides := &fakeOverrideStore{grants: map[string]map[db.Capability]bool{"target-1": {db.CapabilityManageModelStore: true}}}
+	audit := &fakeAuditRecorder{}
+	svc := NewService(newFakeUserStore(), overrides, audit, testLogger())
+	actor := Actor{Tier: db.TierAdmin, UserID: "admin-1"}
+
+	err := svc.SetCapabilityGrants(context.Background(), actor, "target-1", map[db.Capability]bool{
+		db.CapabilityManageModelStore:   true,  // already granted
+		db.CapabilityManageProfileImage: false, // already not granted
+	})
+	if err != nil {
+		t.Fatalf("SetCapabilityGrants() error: %v", err)
+	}
+	if len(overrides.grantCalls) != 0 || len(overrides.revokeCalls) != 0 {
+		t.Errorf("Grant/Revoke called despite no actual state change: grants=%v revokes=%v", overrides.grantCalls, overrides.revokeCalls)
+	}
+	if len(audit.calls) != 0 {
+		t.Errorf("audit calls = %+v, want none for a no-op resubmission", audit.calls)
+	}
+}
+
+func TestService_SetCapabilityGrants_AuditFailure_RevertsGrant(t *testing.T) {
+	overrides := &fakeOverrideStore{}
+	audit := &fakeAuditRecorder{recordErr: errors.New("database unreachable")}
+	svc := NewService(newFakeUserStore(), overrides, audit, testLogger())
+	actor := Actor{Tier: db.TierAdmin, UserID: "admin-1"}
+
+	err := svc.SetCapabilityGrants(context.Background(), actor, "target-1", map[db.Capability]bool{db.CapabilityManageProfileImage: true})
+	if err == nil {
+		t.Fatal("SetCapabilityGrants() succeeded despite an audit Record failure")
+	}
+	if overrides.grants["target-1"][db.CapabilityManageProfileImage] {
+		t.Error("the grant was not reverted after the audit write failed")
+	}
+	if len(overrides.revokeCalls) != 1 {
+		t.Errorf("Revoke called %d times, want 1 (the revert)", len(overrides.revokeCalls))
+	}
+}
+
+func TestService_SetCapabilityGrants_GetFailurePropagates(t *testing.T) {
+	overrides := &fakeOverrideStore{getErr: errors.New("database unreachable")}
+	svc := NewService(newFakeUserStore(), overrides, &fakeAuditRecorder{}, testLogger())
+	actor := Actor{Tier: db.TierAdmin, UserID: "admin-1"}
+
+	err := svc.SetCapabilityGrants(context.Background(), actor, "target-1", map[db.Capability]bool{db.CapabilityManageProfileImage: true})
+	if err == nil {
+		t.Fatal("SetCapabilityGrants() succeeded despite a Get failure")
+	}
+	if len(overrides.grantCalls) != 0 {
+		t.Error("Grant was called despite a Get failure")
+	}
+}
+
 func TestService_CreateLocalAccount_PermittedForAdmin(t *testing.T) {
 	store := newFakeUserStore()
 	audit := &fakeAuditRecorder{}
-	svc := NewService(store, audit, testLogger())
+	svc := NewService(store, &fakeOverrideStore{}, audit, testLogger())
 	actor := Actor{Tier: db.TierAdmin, UserID: "admin-1"}
 
 	user, err := svc.CreateLocalAccount(context.Background(), actor, "jsmith", "hunter2", "Jane Smith", db.TierDeveloper)
@@ -460,7 +666,7 @@ func TestService_CreateLocalAccount_PermittedForAdmin(t *testing.T) {
 
 func TestService_CreateLocalAccount_NotPermittedBelowAdmin(t *testing.T) {
 	store := newFakeUserStore()
-	svc := NewService(store, &fakeAuditRecorder{}, testLogger())
+	svc := NewService(store, &fakeOverrideStore{}, &fakeAuditRecorder{}, testLogger())
 	actor := Actor{Tier: db.TierPowerDev, UserID: "user-1"}
 
 	_, err := svc.CreateLocalAccount(context.Background(), actor, "jsmith", "hunter2", "Jane Smith", db.TierDeveloper)
@@ -473,7 +679,7 @@ func TestService_CreateLocalAccount_DuplicateUsername(t *testing.T) {
 	username := "jsmith"
 	existing := &db.User{ID: "existing-1", LocalUsername: &username, Tier: db.TierDeveloper}
 	store := newFakeUserStore(existing)
-	svc := NewService(store, &fakeAuditRecorder{}, testLogger())
+	svc := NewService(store, &fakeOverrideStore{}, &fakeAuditRecorder{}, testLogger())
 	actor := Actor{IsSuperAdmin: true}
 
 	_, err := svc.CreateLocalAccount(context.Background(), actor, "jsmith", "hunter2", "Jane Smith", db.TierDeveloper)
@@ -487,7 +693,7 @@ func TestService_ResetLocalAccountPassword_PermittedForAdmin(t *testing.T) {
 	target := &db.User{ID: "target-1", LocalUsername: &username, Tier: db.TierDeveloper}
 	store := newFakeUserStore(target)
 	audit := &fakeAuditRecorder{}
-	svc := NewService(store, audit, testLogger())
+	svc := NewService(store, &fakeOverrideStore{}, audit, testLogger())
 	actor := Actor{Tier: db.TierAdmin, UserID: "admin-1"}
 
 	err := svc.ResetLocalAccountPassword(context.Background(), actor, "target-1", "new-password")
@@ -506,7 +712,7 @@ func TestService_ResetLocalAccountPassword_NotPermittedBelowAdmin(t *testing.T) 
 	username := "jsmith"
 	target := &db.User{ID: "target-1", LocalUsername: &username, Tier: db.TierDeveloper}
 	store := newFakeUserStore(target)
-	svc := NewService(store, &fakeAuditRecorder{}, testLogger())
+	svc := NewService(store, &fakeOverrideStore{}, &fakeAuditRecorder{}, testLogger())
 	actor := Actor{Tier: db.TierPowerDev, UserID: "user-1"}
 
 	err := svc.ResetLocalAccountPassword(context.Background(), actor, "target-1", "new-password")
@@ -519,7 +725,7 @@ func TestService_ResetLocalAccountPassword_TargetNotLocalAccount(t *testing.T) {
 	adSID := "S-1-5-21-1"
 	target := &db.User{ID: "target-1", ADSID: &adSID, Tier: db.TierDeveloper}
 	store := newFakeUserStore(target)
-	svc := NewService(store, &fakeAuditRecorder{}, testLogger())
+	svc := NewService(store, &fakeOverrideStore{}, &fakeAuditRecorder{}, testLogger())
 	actor := Actor{IsSuperAdmin: true}
 
 	err := svc.ResetLocalAccountPassword(context.Background(), actor, "target-1", "new-password")
@@ -533,7 +739,7 @@ func TestService_UpdateDisplayName_Self(t *testing.T) {
 	target := &db.User{ID: "user-1", LocalUsername: &username, DisplayName: "Old Name"}
 	store := newFakeUserStore(target)
 	audit := &fakeAuditRecorder{}
-	svc := NewService(store, audit, testLogger())
+	svc := NewService(store, &fakeOverrideStore{}, audit, testLogger())
 	actor := Actor{UserID: "user-1", Tier: db.TierReadOnly}
 
 	err := svc.UpdateDisplayName(context.Background(), actor, "New Name")
@@ -552,7 +758,7 @@ func TestService_UpdateDisplayName_NotLocalAccount(t *testing.T) {
 	adSID := "S-1-5-21-1"
 	target := &db.User{ID: "user-1", ADSID: &adSID, DisplayName: "Old Name"}
 	store := newFakeUserStore(target)
-	svc := NewService(store, &fakeAuditRecorder{}, testLogger())
+	svc := NewService(store, &fakeOverrideStore{}, &fakeAuditRecorder{}, testLogger())
 	actor := Actor{UserID: "user-1", Tier: db.TierReadOnly}
 
 	err := svc.UpdateDisplayName(context.Background(), actor, "New Name")
@@ -571,7 +777,7 @@ func TestService_ChangeOwnPassword_Success(t *testing.T) {
 	}
 	store.localHashByID["user-1"] = currentHash
 	audit := &fakeAuditRecorder{}
-	svc := NewService(store, audit, testLogger())
+	svc := NewService(store, &fakeOverrideStore{}, audit, testLogger())
 	actor := Actor{UserID: "user-1", Tier: db.TierReadOnly}
 
 	err = svc.ChangeOwnPassword(context.Background(), actor, "old-password", "new-password")
@@ -600,7 +806,7 @@ func TestService_ChangeOwnPassword_WrongCurrentPassword(t *testing.T) {
 		t.Fatalf("auth.HashPassword() error: %v", err)
 	}
 	store.localHashByID["user-1"] = currentHash
-	svc := NewService(store, &fakeAuditRecorder{}, testLogger())
+	svc := NewService(store, &fakeOverrideStore{}, &fakeAuditRecorder{}, testLogger())
 	actor := Actor{UserID: "user-1", Tier: db.TierReadOnly}
 
 	err = svc.ChangeOwnPassword(context.Background(), actor, "wrong-password", "new-password")
@@ -613,7 +819,7 @@ func TestService_UpdateOwnTheme_Success(t *testing.T) {
 	target := &db.User{ID: "user-1", Tier: db.TierReadOnly}
 	store := newFakeUserStore(target)
 	audit := &fakeAuditRecorder{}
-	svc := NewService(store, audit, testLogger())
+	svc := NewService(store, &fakeOverrideStore{}, audit, testLogger())
 	actor := Actor{UserID: "user-1", Tier: db.TierReadOnly}
 
 	preset := db.ThemePresetTronDark
@@ -642,7 +848,7 @@ func TestService_UpdateOwnTheme_ClearsToSystemDefault(t *testing.T) {
 	priorPreset := db.ThemePresetMatrixDark
 	target := &db.User{ID: "user-1", Tier: db.TierReadOnly, ThemePreset: &priorPreset, ThemeCustomColors: []byte(`{}`)}
 	store := newFakeUserStore(target)
-	svc := NewService(store, &fakeAuditRecorder{}, testLogger())
+	svc := NewService(store, &fakeOverrideStore{}, &fakeAuditRecorder{}, testLogger())
 	actor := Actor{UserID: "user-1", Tier: db.TierReadOnly}
 
 	err := svc.UpdateOwnTheme(context.Background(), actor, nil, nil, nil)
@@ -656,7 +862,7 @@ func TestService_UpdateOwnTheme_ClearsToSystemDefault(t *testing.T) {
 
 func TestService_UpdateOwnTheme_SuperAdminNotPermitted(t *testing.T) {
 	store := newFakeUserStore()
-	svc := NewService(store, &fakeAuditRecorder{}, testLogger())
+	svc := NewService(store, &fakeOverrideStore{}, &fakeAuditRecorder{}, testLogger())
 	actor := Actor{IsSuperAdmin: true}
 
 	err := svc.UpdateOwnTheme(context.Background(), actor, nil, nil, nil)
@@ -668,7 +874,7 @@ func TestService_UpdateOwnTheme_SuperAdminNotPermitted(t *testing.T) {
 func TestService_UpdateOwnTheme_UnknownPreset(t *testing.T) {
 	target := &db.User{ID: "user-1", Tier: db.TierReadOnly}
 	store := newFakeUserStore(target)
-	svc := NewService(store, &fakeAuditRecorder{}, testLogger())
+	svc := NewService(store, &fakeOverrideStore{}, &fakeAuditRecorder{}, testLogger())
 	actor := Actor{UserID: "user-1", Tier: db.TierReadOnly}
 
 	bogus := db.ThemePreset("not-a-real-preset")
@@ -681,7 +887,7 @@ func TestService_UpdateOwnTheme_UnknownPreset(t *testing.T) {
 func TestService_UpdateOwnTheme_UnknownColorKey(t *testing.T) {
 	target := &db.User{ID: "user-1", Tier: db.TierReadOnly}
 	store := newFakeUserStore(target)
-	svc := NewService(store, &fakeAuditRecorder{}, testLogger())
+	svc := NewService(store, &fakeOverrideStore{}, &fakeAuditRecorder{}, testLogger())
 	actor := Actor{UserID: "user-1", Tier: db.TierReadOnly}
 
 	err := svc.UpdateOwnTheme(context.Background(), actor, nil, map[string]string{"--color-status-failed": "#ff0000"}, nil)
@@ -693,7 +899,7 @@ func TestService_UpdateOwnTheme_UnknownColorKey(t *testing.T) {
 func TestService_UpdateOwnTheme_MalformedHex(t *testing.T) {
 	target := &db.User{ID: "user-1", Tier: db.TierReadOnly}
 	store := newFakeUserStore(target)
-	svc := NewService(store, &fakeAuditRecorder{}, testLogger())
+	svc := NewService(store, &fakeOverrideStore{}, &fakeAuditRecorder{}, testLogger())
 	actor := Actor{UserID: "user-1", Tier: db.TierReadOnly}
 
 	for _, bad := range []string{"red", "#fff", "#gggggg", "#ffffff; } body { display:none"} {
@@ -709,7 +915,7 @@ func TestService_UpdateOwnTheme_AuditFailure_Reverts(t *testing.T) {
 	target := &db.User{ID: "user-1", Tier: db.TierReadOnly, ThemePreset: &priorPreset, ThemeCustomColors: []byte(`{}`)}
 	store := newFakeUserStore(target)
 	audit := &fakeAuditRecorder{recordErr: errors.New("database unreachable")}
-	svc := NewService(store, audit, testLogger())
+	svc := NewService(store, &fakeOverrideStore{}, audit, testLogger())
 	actor := Actor{UserID: "user-1", Tier: db.TierReadOnly}
 
 	newPreset := db.ThemePresetAmethystDark

@@ -22,6 +22,9 @@ type llamaCPPAdapter struct{}
 // see SCHEMA.md Model profiles: partial GPU offload is the point.
 func (llamaCPPAdapter) RequiresFullGPUResidency() bool { return false }
 
+// DefaultImage returns llamaCPPImage - see Adapter.DefaultImage.
+func (llamaCPPAdapter) DefaultImage() string { return llamaCPPImage }
+
 // llamaCPPParams are the llama.cpp server launch parameters Sparky
 // recognizes - confirmed against a real `llama-server --help` (run via
 // ghcr.io/ggml-org/llama.cpp:server, the same image

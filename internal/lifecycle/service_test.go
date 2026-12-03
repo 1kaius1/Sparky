@@ -159,6 +159,7 @@ type fakeAdapter struct {
 }
 
 func (fakeAdapter) RequiresFullGPUResidency() bool       { return true }
+func (fakeAdapter) DefaultImage() string                 { return "fake-default-image" }
 func (fakeAdapter) ValidateParams(json.RawMessage) error { return nil }
 func (f fakeAdapter) BuildLaunchSpec(json.RawMessage, string) (engines.LaunchSpec, error) {
 	if f.specErr != nil {
@@ -1272,6 +1273,7 @@ type recordingAdapter struct {
 }
 
 func (*recordingAdapter) RequiresFullGPUResidency() bool       { return true }
+func (*recordingAdapter) DefaultImage() string                 { return "fake-default-image" }
 func (*recordingAdapter) ValidateParams(json.RawMessage) error { return nil }
 func (r *recordingAdapter) BuildLaunchSpec(_ json.RawMessage, served string) (engines.LaunchSpec, error) {
 	r.servedNames = append(r.servedNames, served)
