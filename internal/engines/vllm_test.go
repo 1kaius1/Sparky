@@ -18,7 +18,10 @@ func TestVLLMAdapter_ValidateParams_Valid(t *testing.T) {
 		"real production launch shape":           `{"max_model_len":32768,"served_model_name":"Qwen3.8-27B-FP8","kv_cache_dtype":"fp8","max_num_batched_tokens":32768,"max_num_seqs":16,"enable_chunked_prefill":true,"enable_auto_tool_choice":true,"tool_call_parser":"qwen3_coder"}`,
 		"tool_call_parser with auto tool choice": `{"enable_auto_tool_choice":true,"tool_call_parser":"qwen3_coder"}`,
 		"enable_chunked_prefill false":           `{"enable_chunked_prefill":false}`,
-		"extra_args":                             `{"extra_args":["--enable-prefix-caching"]}`,
+		// --speculative-config has a nested-object value, so it is not in
+		// the catalog (PLANNING.md's 2026-12-02 Decisions Log entry) and
+		// stays a valid extra_args example.
+		"extra_args": `{"extra_args":["--speculative-config={\"method\":\"mtp\"}"]}`,
 	}
 	a := vllmAdapter{}
 	for name, params := range tests {
@@ -73,10 +76,15 @@ func TestVLLMAdapter_BuildLaunchSpec(t *testing.T) {
 		want   []string
 	}{
 		"empty object, no flags": {`{}`, "", nil},
+		// Argument order follows vllmCatalog's own order (vLLM's own docs
+		// grouping: ModelConfig before ParallelConfig before CacheConfig) -
+		// functionally irrelevant to vLLM's argparse-based CLI, which reads
+		// any permutation of flags identically, so this is simply the real,
+		// deterministic output rather than a hand-picked order.
 		"all known fields": {
 			`{"tensor_parallel_size":2,"gpu_memory_utilization":0.9,"dtype":"bfloat16","quantization":"awq","max_model_len":4096}`,
 			"",
-			[]string{"--tensor-parallel-size", "2", "--gpu-memory-utilization", "0.9", "--dtype", "bfloat16", "--quantization", "awq", "--max-model-len", "4096"},
+			[]string{"--dtype=bfloat16", "--max-model-len", "4096", "--quantization=awq", "--tensor-parallel-size", "2", "--gpu-memory-utilization", "0.9"},
 		},
 		"real production launch shape; the profile name wins over served_model_name in params": {
 			`{"max_model_len":32768,"served_model_name":"Qwen3.8-27B-FP8","kv_cache_dtype":"fp8","max_num_batched_tokens":32768,"max_num_seqs":16,"enable_chunked_prefill":true,"enable_auto_tool_choice":true,"tool_call_parser":"qwen3_coder"}`,
@@ -84,18 +92,23 @@ func TestVLLMAdapter_BuildLaunchSpec(t *testing.T) {
 			[]string{
 				"--max-model-len", "32768",
 				"--served-model-name=my-profile",
-				"--kv-cache-dtype", "fp8",
+				"--kv-cache-dtype=fp8",
 				"--max-num-batched-tokens", "32768",
 				"--max-num-seqs", "16",
 				"--enable-chunked-prefill",
 				"--enable-auto-tool-choice",
-				"--tool-call-parser", "qwen3_coder",
+				"--tool-call-parser=qwen3_coder",
 			},
 		},
-		"enable_chunked_prefill false is omitted, not a --no-... flag": {
+		// vLLM's own current docs confirm a real --disable-chunked-prefill
+		// negation form that did not exist (or was not yet confirmed) when
+		// this field was first added - see vllm_catalog.go's own entry and
+		// PLANNING.md's 2026-12-02 Decisions Log entry. false now correctly
+		// emits it, rather than being omitted as if unset.
+		"enable_chunked_prefill false emits the real --disable-... form": {
 			`{"enable_chunked_prefill":false}`,
 			"",
-			nil,
+			[]string{"--disable-chunked-prefill"},
 		},
 		"only the served model name": {`{}`, "my-profile", []string{"--served-model-name=my-profile"}},
 	}
@@ -127,9 +140,13 @@ func TestVLLMAdapter_ShmSizeGB_NoLongerAnEngineParam(t *testing.T) {
 	}
 }
 
+// --speculative-config and --compilation-config both have nested-object
+// values, so neither is in the catalog (PLANNING.md's 2026-12-02 Decisions
+// Log entry) - genuine examples of the extra_args escape hatch this feature
+// leaves in place, not flags that merely lack a typed key yet.
 func TestVLLMAdapter_ExtraArgs(t *testing.T) {
 	a := vllmAdapter{}
-	params := json.RawMessage(`{"max_model_len":4096,"extra_args":["--enable-prefix-caching","--speculative-config={\"method\":\"mtp\"}","--attention-backend","flashinfer"]}`)
+	params := json.RawMessage(`{"max_model_len":4096,"extra_args":["--speculative-config={\"method\":\"mtp\"}","--compilation-config={\"level\":3}"]}`)
 	if err := a.ValidateParams(params); err != nil {
 		t.Fatalf("ValidateParams() error: %v", err)
 	}
@@ -140,7 +157,7 @@ func TestVLLMAdapter_ExtraArgs(t *testing.T) {
 	want := []string{
 		"--max-model-len", "4096",
 		"--served-model-name=my-profile",
-		"--enable-prefix-caching", `--speculative-config={"method":"mtp"}`, "--attention-backend", "flashinfer",
+		`--speculative-config={"method":"mtp"}`, `--compilation-config={"level":3}`,
 	}
 	if !reflect.DeepEqual(spec.Args, want) {
 		t.Errorf("Args = %v, want %v (extra_args last, verbatim)", spec.Args, want)
@@ -220,5 +237,56 @@ func TestVLLMAdapter_ServedModelNameParamIsAcceptedButIgnored(t *testing.T) {
 				t.Errorf("served %q: Args = %q contain the ignored params value", served, spec.Args)
 			}
 		}
+	}
+}
+
+// One real catalog entry per FieldType, picked from the actual generated
+// catalog - not a hand-typed field, since there is no reason to hand-verify
+// 234 entries individually when the generic ValidateParams/BuildLaunchSpec
+// loop is what is actually under test here, not any one flag's existence.
+func TestVLLMAdapter_BuildLaunchSpec_OnePerFieldType(t *testing.T) {
+	a := vllmAdapter{}
+	tests := map[string]struct {
+		params string
+		want   []string
+	}{
+		"FieldInt (tensor_parallel_size)":                           {`{"tensor_parallel_size":4}`, []string{"--tensor-parallel-size", "4"}},
+		"FieldFloat (gpu_memory_utilization)":                       {`{"gpu_memory_utilization":0.85}`, []string{"--gpu-memory-utilization", "0.85"}},
+		"FieldString (quantization)":                                {`{"quantization":"awq"}`, []string{"--quantization=awq"}},
+		"FieldEnum (dtype)":                                         {`{"dtype":"bfloat16"}`, []string{"--dtype=bfloat16"}},
+		"FieldStringList (device_ids)":                              {`{"device_ids":["0","1","2"]}`, []string{"--device-ids=0,1,2"}},
+		"FieldBool with NegationFlag, true (trust_remote_code)":     {`{"trust_remote_code":true}`, []string{"--trust-remote-code"}},
+		"FieldBool with NegationFlag, false (trust_remote_code)":    {`{"trust_remote_code":false}`, []string{"--no-trust-remote-code"}},
+		"FieldBool with no NegationFlag, false (disable_log_stats)": {`{"disable_log_stats":false}`, nil},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			if err := a.ValidateParams(json.RawMessage(tt.params)); err != nil {
+				t.Fatalf("ValidateParams(%s) error: %v", tt.params, err)
+			}
+			spec, err := a.BuildLaunchSpec(json.RawMessage(tt.params), "")
+			if err != nil {
+				t.Fatalf("BuildLaunchSpec(%s) error: %v", tt.params, err)
+			}
+			if !reflect.DeepEqual(spec.Args, tt.want) {
+				t.Errorf("Args = %v, want %v", spec.Args, tt.want)
+			}
+		})
+	}
+}
+
+// dcp_comm_backend is a real catalog entry whose "Possible choices" list
+// vLLM's own docs show as including the literal word "None" - meaning
+// "leave this unset", not a real value a caller may submit. HasNoneChoice
+// records that fact; EnumChoices itself never contains "None", so the
+// ordinary choice-membership check already rejects it with no special case.
+func TestVLLMAdapter_ValidateParams_HasNoneChoiceEnum_RejectsLiteralNone(t *testing.T) {
+	a := vllmAdapter{}
+	err := a.ValidateParams(json.RawMessage(`{"dcp_comm_backend":"None"}`))
+	if !errors.Is(err, ErrInvalidParams) {
+		t.Errorf("ValidateParams() error = %v, want ErrInvalidParams for a literal \"None\" on a HasNoneChoice enum", err)
+	}
+	if err := a.ValidateParams(json.RawMessage(`{"dcp_comm_backend":"ag_rs"}`)); err != nil {
+		t.Errorf("ValidateParams() error: %v, want a real choice to still be accepted", err)
 	}
 }

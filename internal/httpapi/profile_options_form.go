@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/1kaius1/Sparky/internal/agentproto"
+	"github.com/1kaius1/Sparky/internal/engines"
 	"github.com/1kaius1/Sparky/internal/launchopts"
 )
 
@@ -25,7 +26,16 @@ import (
 // Fields the viewer's form did not render (the host-level container options for
 // someone who may not set them) simply arrive empty.
 func readProfileForm(r *http.Request) profileFormValues {
+	vllmParams := make(map[string]string, len(engines.VLLMCatalog())+1)
+	for _, e := range engines.VLLMCatalog() {
+		vllmParams[e.Key] = r.PostFormValue("vp_" + e.Key)
+	}
+	// extra_args is not a catalog entry - it is vLLM's own escape hatch for
+	// a flag with no typed key, handled specially by vllmParamsFromForm.
+	vllmParams["extra_args"] = r.PostFormValue("vp_extra_args")
+
 	return profileFormValues{
+		VLLMParams:       vllmParams,
 		Name:             r.PostFormValue("name"),
 		EngineType:       r.PostFormValue("engine_type"),
 		EngineParamsJSON: r.PostFormValue("engine_params"),

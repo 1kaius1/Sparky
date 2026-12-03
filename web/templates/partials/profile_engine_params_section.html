@@ -1,0 +1,40 @@
+{{define "profile_engine_params_section"}}
+{{if eq .EngineType "vllm"}}
+{{range .Groups}}
+<details {{if .Open}}open{{end}}>
+  <summary>{{.Name}}</summary>
+  {{range .Entries}}
+  <p>
+    <label for="vp_{{.Key}}">{{.Key}} (<code>{{.Flag}}</code>)</label><br>
+    {{if eq .TypeName "bool"}}
+    <input type="checkbox" id="vp_{{.Key}}" name="vp_{{.Key}}" value="yes" {{if eq .Value "yes"}}checked{{end}}>
+    {{else if eq .TypeName "enum"}}
+    {{$val := .Value}}
+    <select id="vp_{{.Key}}" name="vp_{{.Key}}">
+      <option value="">(vLLM's own default)</option>
+      {{range .EnumChoices}}
+      <option value="{{.}}" {{if eq . $val}}selected{{end}}>{{.}}</option>
+      {{end}}
+    </select>
+    {{else if eq .TypeName "stringlist"}}
+    <textarea id="vp_{{.Key}}" name="vp_{{.Key}}" rows="2" cols="60" spellcheck="false">{{.Value}}</textarea>
+    {{else}}
+    <input type="text" id="vp_{{.Key}}" name="vp_{{.Key}}" value="{{.Value}}">
+    {{end}}
+    <br><small>{{.Help}}{{if .Default}} Default: <code>{{.Default}}</code>.{{end}}{{if .HasNoneChoice}} Leave blank for vLLM's own default - do not type the word None.{{end}}</small>
+  </p>
+  {{end}}
+</details>
+{{end}}
+<p><label for="extra_args">Extra arguments (<code>extra_args</code>), one per line</label><br>
+  <textarea id="extra_args" name="vp_extra_args" rows="3" cols="60" spellcheck="false" placeholder='--speculative-config={"method":"mtp"}'>{{.ExtraArgsValue}}</textarea>
+  <br><small>Any flag without its own field above goes here, appended exactly as written after the others. The model, port, host and served model name are set by Sparky and cannot be given here.</small>
+</p>
+{{else}}
+<p>
+  <label for="engine_params">Engine params (JSON, optional)</label><br>
+  <textarea id="engine_params" name="engine_params" rows="6" cols="60">{{.EngineParamsJSON}}</textarea>
+  <br><small>Any engine flag without its own key goes in <code>extra_args</code>, a list of command-line arguments added after the others exactly as written, for example <code>{"extra_args": ["--enable-prefix-caching", "--attention-backend", "flashinfer"]}</code>. The model, port, host and served model name are set by Sparky and cannot be given there.</small>
+</p>
+{{end}}
+{{end}}

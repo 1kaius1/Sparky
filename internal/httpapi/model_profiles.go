@@ -13,6 +13,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/1kaius1/Sparky/internal/db"
+	"github.com/1kaius1/Sparky/internal/engines"
 	"github.com/1kaius1/Sparky/internal/profiles"
 	"github.com/1kaius1/Sparky/internal/rbac"
 )
@@ -291,6 +292,13 @@ type profileFormValues struct {
 	// means none chosen yet.
 	Entry string
 
+	// VLLMParams holds the vLLM flag-catalog section's submitted/prefilled
+	// values, keyed by engines.CatalogEntry.Key - text for every type (a
+	// FieldBool's value is "yes"/"" like every other checkbox on this
+	// form). Only meaningful when EngineType is vllm; llamacpp keeps using
+	// EngineParamsJSON unchanged, since its own catalog is a later PR.
+	VLLMParams map[string]string
+
 	// EnvText is the environment variables as NAME=value lines. The rest are
 	// the container options as the form shows them - text a person types, one
 	// entry per line, converted by profile_options_form.go. The group from
@@ -358,6 +366,9 @@ func profileFormValuesFromProfile(p *db.Profile) profileFormValues {
 		Entry:            encodeEntry(p.ModelRef, p.Quantization, p.Format),
 	}
 	applyOptionsToForm(&values, p.Env, p.ContainerOptions)
+	if p.EngineType == db.ProfileEngineVLLM {
+		applyVLLMParamsToForm(&values, p.EngineParams)
+	}
 	return values
 }
 
@@ -383,9 +394,19 @@ func fieldsFromForm(form profileFormValues) (profiles.Fields, error) {
 		requiredMemoryGB = &v
 	}
 
-	engineParamsRaw := form.EngineParamsJSON
-	if strings.TrimSpace(engineParamsRaw) == "" {
-		engineParamsRaw = "{}"
+	var engineParamsRaw json.RawMessage
+	if db.ProfileEngineType(form.EngineType) == db.ProfileEngineVLLM {
+		raw, err := vllmParamsFromForm(form.VLLMParams)
+		if err != nil {
+			return profiles.Fields{}, err
+		}
+		engineParamsRaw = raw
+	} else {
+		raw := form.EngineParamsJSON
+		if strings.TrimSpace(raw) == "" {
+			raw = "{}"
+		}
+		engineParamsRaw = json.RawMessage(raw)
 	}
 
 	var engineVersion *string
@@ -416,7 +437,7 @@ func fieldsFromForm(form profileFormValues) (profiles.Fields, error) {
 		Name:             form.Name,
 		ModelRef:         modelRef,
 		EngineType:       db.ProfileEngineType(form.EngineType),
-		EngineParams:     json.RawMessage(engineParamsRaw),
+		EngineParams:     engineParamsRaw,
 		Env:              env,
 		ContainerOptions: containerOptions,
 		RequiredMemoryGB: requiredMemoryGB,
@@ -760,6 +781,128 @@ func (a *API) handleProfileInventoryOptions(w http.ResponseWriter, r *http.Reque
 	}
 	data.Empty = len(data.Options) == 0
 	a.renderPartial(w, "profile_inventory_options", data)
+}
+
+// vllmCatalogFieldTypeName names an engines.FieldType for the template -
+// html/template can't easily compare against the package's own int
+// constants from page data, so the partial branches on this string instead.
+func vllmCatalogFieldTypeName(t engines.FieldType) string {
+	switch t {
+	case engines.FieldInt:
+		return "int"
+	case engines.FieldFloat:
+		return "float"
+	case engines.FieldBool:
+		return "bool"
+	case engines.FieldEnum:
+		return "enum"
+	case engines.FieldStringList:
+		return "stringlist"
+	default:
+		return "string"
+	}
+}
+
+// vllmCatalogEntryView is one engines.CatalogEntry plus its current
+// submitted/prefilled form value, for the "profile_engine_params_section"
+// partial.
+type vllmCatalogEntryView struct {
+	Key           string
+	Flag          string
+	TypeName      string
+	Help          string
+	Default       string
+	EnumChoices   []string
+	HasNoneChoice bool
+	Value         string
+}
+
+// vllmCatalogGroupView is one of engines.VLLMCatalogGroups()'s groups,
+// rendered as one <details> section - Open is true only for ModelConfig,
+// the group holding the flags people tune most often (dtype, quantization,
+// max_model_len) - every other group starts collapsed, since 234 flags
+// across 18 groups shown open by default would be an overwhelming wall of
+// inputs on every page load (a deliberate divergence from the sidebar's own
+// "always open" convention for a short nav list - see .claude/rules/frontend.md).
+type vllmCatalogGroupView struct {
+	Name    string
+	Open    bool
+	Entries []vllmCatalogEntryView
+}
+
+// profileEngineParamsSectionData is the "profile_engine_params_section"
+// partial's view model - EngineType decides which branch renders: vllm gets
+// the catalog-driven Groups, every other engine type keeps the plain
+// EngineParamsJSON textarea unchanged (llamacpp's own catalog is a later PR).
+type profileEngineParamsSectionData struct {
+	EngineType       string
+	Groups           []vllmCatalogGroupView
+	ExtraArgsValue   string
+	EngineParamsJSON string
+}
+
+func vllmCatalogGroupViews(values map[string]string) []vllmCatalogGroupView {
+	byGroup := make(map[string][]vllmCatalogEntryView)
+	for _, e := range engines.VLLMCatalog() {
+		byGroup[e.Group] = append(byGroup[e.Group], vllmCatalogEntryView{
+			Key: e.Key, Flag: e.Flag, TypeName: vllmCatalogFieldTypeName(e.Type),
+			Help: e.Help, Default: e.Default, EnumChoices: e.EnumChoices,
+			HasNoneChoice: e.HasNoneChoice, Value: values[e.Key],
+		})
+	}
+	groups := make([]vllmCatalogGroupView, 0, len(byGroup))
+	for _, name := range engines.VLLMCatalogGroups() {
+		groups = append(groups, vllmCatalogGroupView{Name: name, Open: name == "ModelConfig", Entries: byGroup[name]})
+	}
+	return groups
+}
+
+// handleProfileEngineParamsSection is GET /profiles/engine-params-section -
+// rendered into the create/edit form whenever engine_type changes (and once
+// on initial page load, via hx-trigger="load"), the same pattern
+// handleProfileInventoryOptions already uses for target_node_id. For vllm it
+// renders one <details> per catalog group; for every other engine type it
+// renders the unchanged raw engine_params textarea, prefilled from
+// prefill_engine_params on the initial load only - an engine-type change
+// does not try to carry values across different flag vocabularies, the same
+// reasoning the node-change case already accepts for the model picker.
+func (a *API) handleProfileEngineParamsSection(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	identity, ok := IdentityFromContext(ctx)
+	if !ok {
+		writeError(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "no session")
+		return
+	}
+	actor, err := a.actorFromIdentity(ctx, identity)
+	if err != nil {
+		a.logger.Printf("httpapi: resolve actor for profile engine params section: %v", err)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	if !rbac.CanManageProfiles(actor) {
+		writeError(w, r, http.StatusForbidden, "FORBIDDEN", "power_dev tier required")
+		return
+	}
+
+	q := r.URL.Query()
+	engineType := q.Get("engine_type")
+
+	if db.ProfileEngineType(engineType) != db.ProfileEngineVLLM {
+		a.renderPartial(w, "profile_engine_params_section", profileEngineParamsSectionData{
+			EngineType: engineType, EngineParamsJSON: q.Get("prefill_engine_params"),
+		})
+		return
+	}
+
+	values := make(map[string]string, len(engines.VLLMCatalog()))
+	if prefill := q.Get("prefill_engine_params"); prefill != "" {
+		var form profileFormValues
+		applyVLLMParamsToForm(&form, json.RawMessage(prefill))
+		values = form.VLLMParams
+	}
+	a.renderPartial(w, "profile_engine_params_section", profileEngineParamsSectionData{
+		EngineType: engineType, Groups: vllmCatalogGroupViews(values), ExtraArgsValue: values["extra_args"],
+	})
 }
 
 // handleDeleteProfile is POST /profiles/{id}/delete - the HTTP layer

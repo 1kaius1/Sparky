@@ -48,7 +48,9 @@
     </p>
     <p>
       <label for="engine_type">Engine type</label><br>
-      <select id="engine_type" name="engine_type">
+      <select id="engine_type" name="engine_type"
+              hx-get="/profiles/engine-params-section" hx-trigger="load, change"
+              hx-include="#engine_type, #prefill-engine-params" hx-target="#engine-params-section" hx-swap="innerHTML">
         {{range .Data.EngineTypes}}
         <option value="{{.}}" {{if eq . $.Data.Form.EngineType}}selected{{end}}>{{.}}</option>
         {{end}}
@@ -77,11 +79,8 @@
       <label for="engine_version">Pinned engine version (optional)</label><br>
       <input type="text" id="engine_version" name="engine_version" value="{{.Data.Form.EngineVersion}}" placeholder="latest">
     </p>
-    <p>
-      <label for="engine_params">Engine params (JSON, optional)</label><br>
-      <textarea id="engine_params" name="engine_params" rows="6" cols="60">{{.Data.Form.EngineParamsJSON}}</textarea>
-      <br><small>Any engine flag without its own key goes in <code>extra_args</code>, a list of command-line arguments added after the others exactly as written, for example <code>{"extra_args": ["--enable-prefix-caching", "--attention-backend", "flashinfer"]}</code>. The model, port, host and served model name are set by Sparky and cannot be given there.</small>
-    </p>
+    <input type="hidden" id="prefill-engine-params" name="prefill_engine_params" value="{{.Data.Form.EngineParamsJSON}}">
+    <div id="engine-params-section"></div>
   </fieldset>
 
   <fieldset class="settings-fieldset">

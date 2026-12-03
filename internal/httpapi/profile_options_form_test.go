@@ -193,10 +193,13 @@ func profileFormAPI(t *testing.T, editor *fakeProfileEditor) *API {
 // PowerDev; the container-level ones, the environment and the general section
 // are shown to both. The image field is excluded from "shared" here - it has
 // its own, separate manage_profile_image gate (TestHandleNewProfileForm_Image*
-// below), not simulated by this test's plain fakeProfileEditor.
+// below), not simulated by this test's plain fakeProfileEditor. engine_params
+// is excluded too - the engine params section is now htmx-loaded from
+// /profiles/engine-params-section (TestHandleProfileEngineParamsSection*
+// below), not present in the plain page body this test reads.
 func TestHandleNewProfileForm_HostAccessInputsAreAdminOnly(t *testing.T) {
 	hostInputs := []string{`name="privileged"`, `name="mounts"`, `name="devices"`, `name="cap_add"`, `name="ulimits"`, `name="pid_mode"`, `name="security_opt"`}
-	shared := []string{`name="env"`, `name="shm_size_gb"`, `name="ipc_mode"`, `name="network_mode"`, `name="entrypoint"`, `name="memory_gb"`, `name="init"`, `name="engine_params"`}
+	shared := []string{`name="env"`, `name="shm_size_gb"`, `name="ipc_mode"`, `name="network_mode"`, `name="entrypoint"`, `name="memory_gb"`, `name="init"`}
 
 	for user, wantHost := range map[string]bool{"pd-1": false, "ad-1": true} {
 		api := profileFormAPI(t, &fakeProfileEditor{})

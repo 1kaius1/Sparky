@@ -15,6 +15,10 @@
 *.out
 coverage.out
 
+# Python (scripts/gen_vllm_catalog.py and its test)
+__pycache__/
+*.pyc
+
 # Editor/OS
 .DS_Store
 
