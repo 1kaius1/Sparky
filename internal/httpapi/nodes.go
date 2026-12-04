@@ -30,6 +30,7 @@ type nodeRegistrar interface {
 	RescanInterfaces(ctx context.Context, actor rbac.Actor, nodeID string) error
 	SetDefaultTransferInterface(ctx context.Context, actor rbac.Actor, nodeID, interfaceName string) error
 	SetComment(ctx context.Context, actor rbac.Actor, nodeID, comment string) error
+	SetMemoryReservedGB(ctx context.Context, actor rbac.Actor, nodeID string, gb float64) error
 }
 
 // nodesPageData is the Nodes page's view model - CLAUDE.md Frontend
@@ -49,14 +50,15 @@ type nodesPageData struct {
 }
 
 type nodeRow struct {
-	ID             string
-	Name           string
-	Hostname       string
-	RuntimeBackend string
-	AgentStatus    string
-	GPUMemoryGB    float64
-	CPUMemoryGB    float64
-	Comment        string
+	ID              string
+	Name            string
+	Hostname        string
+	RuntimeBackend  string
+	AgentStatus     string
+	GPUMemoryGB     float64
+	CPUMemoryGB     float64
+	IsUnifiedMemory bool
+	Comment         string
 }
 
 func (a *API) handleNodes(w http.ResponseWriter, r *http.Request) {
@@ -72,13 +74,14 @@ func (a *API) handleNodes(w http.ResponseWriter, r *http.Request) {
 	rows := make([]nodeRow, 0, len(nodeList))
 	for _, n := range nodeList {
 		row := nodeRow{
-			ID:             n.ID,
-			Name:           n.Name,
-			Hostname:       n.Hostname,
-			RuntimeBackend: string(n.RuntimeBackend),
-			AgentStatus:    string(n.AgentStatus),
-			GPUMemoryGB:    n.GPUMemoryGB,
-			CPUMemoryGB:    n.CPUMemoryGB,
+			ID:              n.ID,
+			Name:            n.Name,
+			Hostname:        n.Hostname,
+			RuntimeBackend:  string(n.RuntimeBackend),
+			AgentStatus:     string(n.AgentStatus),
+			GPUMemoryGB:     n.GPUMemoryGB,
+			CPUMemoryGB:     n.CPUMemoryGB,
+			IsUnifiedMemory: n.IsUnifiedMemory,
 		}
 		if n.Comment != nil {
 			row.Comment = truncateComment(*n.Comment)
@@ -113,12 +116,13 @@ type registerNodePageData struct {
 }
 
 type registerNodeFormValues struct {
-	Name           string
-	Hostname       string
-	IPAddress      string
-	RuntimeBackend string
-	GPUMemoryGB    string
-	CPUMemoryGB    string
+	Name            string
+	Hostname        string
+	IPAddress       string
+	RuntimeBackend  string
+	GPUMemoryGB     string
+	CPUMemoryGB     string
+	IsUnifiedMemory string
 }
 
 // nodeRegisteredPageData is the post-registration confirmation page's
@@ -167,12 +171,13 @@ func (a *API) handleRegisterNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	form := registerNodeFormValues{
-		Name:           r.PostFormValue("name"),
-		Hostname:       r.PostFormValue("hostname"),
-		IPAddress:      r.PostFormValue("ip_address"),
-		RuntimeBackend: r.PostFormValue("runtime_backend"),
-		GPUMemoryGB:    r.PostFormValue("gpu_memory_gb"),
-		CPUMemoryGB:    r.PostFormValue("cpu_memory_gb"),
+		Name:            r.PostFormValue("name"),
+		Hostname:        r.PostFormValue("hostname"),
+		IPAddress:       r.PostFormValue("ip_address"),
+		RuntimeBackend:  r.PostFormValue("runtime_backend"),
+		GPUMemoryGB:     r.PostFormValue("gpu_memory_gb"),
+		CPUMemoryGB:     r.PostFormValue("cpu_memory_gb"),
+		IsUnifiedMemory: r.PostFormValue("is_unified_memory"),
 	}
 
 	gpuMemoryGB, err := strconv.ParseFloat(form.GPUMemoryGB, 64)
@@ -187,12 +192,13 @@ func (a *API) handleRegisterNode(w http.ResponseWriter, r *http.Request) {
 	}
 
 	params := nodes.RegisterNodeParams{
-		Name:           form.Name,
-		Hostname:       form.Hostname,
-		IPAddress:      form.IPAddress,
-		RuntimeBackend: db.RuntimeBackend(form.RuntimeBackend),
-		GPUMemoryGB:    gpuMemoryGB,
-		CPUMemoryGB:    cpuMemoryGB,
+		Name:            form.Name,
+		Hostname:        form.Hostname,
+		IPAddress:       form.IPAddress,
+		RuntimeBackend:  db.RuntimeBackend(form.RuntimeBackend),
+		GPUMemoryGB:     gpuMemoryGB,
+		CPUMemoryGB:     cpuMemoryGB,
+		IsUnifiedMemory: form.IsUnifiedMemory != "",
 	}
 
 	actor, err := a.actorFromIdentity(ctx, identity)
@@ -234,6 +240,14 @@ type nodeEditPageData struct {
 	SSHHostPublicKey string
 	Interfaces       []nodeInterfaceRow
 	DefaultInterface string
+	// IsUnifiedMemory and MemoryReservedGB render the memory-reservation
+	// form; IsUnifiedMemory decides whether that field is shown at all -
+	// see SCHEMA.md Nodes' memory_reserved_gb. MemoryReservedGB is a
+	// string (not a float64) so a redisplay after a validation error
+	// (e.g. a malformed submission) can echo back exactly what the Admin
+	// typed, same convention as registerNodeFormValues' own memory fields.
+	IsUnifiedMemory  bool
+	MemoryReservedGB string
 	Error            string
 }
 
@@ -274,7 +288,12 @@ func (a *API) buildNodeEditData(ctx context.Context, nodeID string) (nodeEditPag
 	if err != nil {
 		return nodeEditPageData{}, err
 	}
-	data := nodeEditPageData{NodeID: node.ID, NodeName: node.Name}
+	data := nodeEditPageData{
+		NodeID:           node.ID,
+		NodeName:         node.Name,
+		IsUnifiedMemory:  node.IsUnifiedMemory,
+		MemoryReservedGB: strconv.FormatFloat(node.MemoryReservedGB, 'f', -1, 64),
+	}
 	if node.SSHPublicKey != nil {
 		data.SSHPublicKey = *node.SSHPublicKey
 	}
@@ -317,8 +336,10 @@ func (a *API) handleEditNodeForm(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleUpdateNode is POST /nodes/{id}/edit - sets the default transfer
-// interface ("" = Fastest). The RBAC gate and audit live in
-// nodes.Service.SetDefaultTransferInterface.
+// interface ("" = Fastest) and, for a unified-memory node, the memory
+// reservation (SCHEMA.md Nodes' memory_reserved_gb). The RBAC gates and
+// audits live in nodes.Service.SetDefaultTransferInterface/
+// SetMemoryReservedGB.
 func (a *API) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
 	actor, ok := a.requireNodeAdmin(w, r)
 	if !ok {
@@ -331,6 +352,18 @@ func (a *API) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	renderEditError := func(errMsg string) {
+		data, buildErr := a.buildNodeEditData(ctx, nodeID)
+		if buildErr != nil {
+			a.logger.Printf("httpapi: rebuild node edit page for %s: %v", nodeID, buildErr)
+			http.Error(w, "internal error", http.StatusInternalServerError)
+			return
+		}
+		data.Error = errMsg
+		w.WriteHeader(http.StatusBadRequest)
+		a.render(w, r, "node_edit", "Edit node", data)
+	}
+
 	err := a.registrar.SetDefaultTransferInterface(ctx, actor, nodeID, r.PostFormValue("default_transfer_interface"))
 	switch {
 	case errors.Is(err, rbac.ErrNotPermitted):
@@ -340,21 +373,43 @@ func (a *API) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusNotFound, "NOT_FOUND", "node not found")
 		return
 	case errors.Is(err, nodes.ErrUnknownInterface):
-		data, buildErr := a.buildNodeEditData(ctx, nodeID)
-		if buildErr != nil {
-			a.logger.Printf("httpapi: rebuild node edit page for %s: %v", nodeID, buildErr)
-			http.Error(w, "internal error", http.StatusInternalServerError)
-			return
-		}
-		data.Error = err.Error()
-		w.WriteHeader(http.StatusBadRequest)
-		a.render(w, r, "node_edit", "Edit node", data)
+		renderEditError(err.Error())
 		return
 	case err != nil:
 		a.logger.Printf("httpapi: set default transfer interface for node %s: %v", nodeID, err)
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
+
+	// "" means unset/unsubmitted (e.g. a request that predates this field,
+	// or a non-unified node's form, where it means "no reservation") -
+	// treated as 0, not a parse failure.
+	memoryReservedGB := 0.0
+	if raw := r.PostFormValue("memory_reserved_gb"); raw != "" {
+		var parseErr error
+		memoryReservedGB, parseErr = strconv.ParseFloat(raw, 64)
+		if parseErr != nil {
+			renderEditError("memory_reserved_gb must be a number")
+			return
+		}
+	}
+	err = a.registrar.SetMemoryReservedGB(ctx, actor, nodeID, memoryReservedGB)
+	switch {
+	case errors.Is(err, rbac.ErrNotPermitted):
+		writeError(w, r, http.StatusForbidden, "FORBIDDEN", "admin tier required")
+		return
+	case errors.Is(err, db.ErrNodeNotFound):
+		writeError(w, r, http.StatusNotFound, "NOT_FOUND", "node not found")
+		return
+	case errors.Is(err, nodes.ErrInvalidNode):
+		renderEditError(err.Error())
+		return
+	case err != nil:
+		a.logger.Printf("httpapi: set memory reservation for node %s: %v", nodeID, err)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+
 	http.Redirect(w, r, "/nodes", http.StatusSeeOther)
 }
 

@@ -28,12 +28,13 @@ var ErrCommentTooLong = fmt.Errorf("%w: comment exceeds %d characters", ErrInval
 
 // RegisterNodeParams is the input to Service.RegisterNode.
 type RegisterNodeParams struct {
-	Name           string
-	Hostname       string
-	IPAddress      string
-	RuntimeBackend db.RuntimeBackend
-	GPUMemoryGB    float64
-	CPUMemoryGB    float64
+	Name            string
+	Hostname        string
+	IPAddress       string
+	RuntimeBackend  db.RuntimeBackend
+	GPUMemoryGB     float64
+	CPUMemoryGB     float64
+	IsUnifiedMemory bool
 }
 
 // validate checks RegisterNodeParams against SCHEMA.md Nodes' invariants.

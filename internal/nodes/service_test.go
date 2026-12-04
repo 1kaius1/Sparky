@@ -37,6 +37,9 @@ type fakeNodeStore struct {
 	defaultIfaceCalls []*string
 
 	commentCalls []setCommentCall
+
+	memoryReservedCalls  []float64
+	setMemoryReservedErr error
 }
 
 type setCommentCall struct {
@@ -62,6 +65,14 @@ func (f *fakeNodeStore) SetDefaultTransferInterface(_ context.Context, _ string,
 
 func (f *fakeNodeStore) SetComment(_ context.Context, _ string, comment, updatedBy *string, updatedAt time.Time) error {
 	f.commentCalls = append(f.commentCalls, setCommentCall{comment, updatedBy, updatedAt})
+	return nil
+}
+
+func (f *fakeNodeStore) SetMemoryReservedGB(_ context.Context, _ string, gb float64) error {
+	if f.setMemoryReservedErr != nil {
+		return f.setMemoryReservedErr
+	}
+	f.memoryReservedCalls = append(f.memoryReservedCalls, gb)
 	return nil
 }
 
@@ -97,7 +108,7 @@ func (f *fakeNodeStore) List(_ context.Context) ([]*db.Node, error) {
 	return f.listResult, nil
 }
 
-func (f *fakeNodeStore) Create(_ context.Context, name, hostname, ipAddress string, runtimeBackend db.RuntimeBackend, gpuMemoryGB, cpuMemoryGB float64, registeredBy *string, bearerTokenHash string) (*db.Node, error) {
+func (f *fakeNodeStore) Create(_ context.Context, name, hostname, ipAddress string, runtimeBackend db.RuntimeBackend, gpuMemoryGB, cpuMemoryGB float64, isUnifiedMemory bool, registeredBy *string, bearerTokenHash string) (*db.Node, error) {
 	if f.createErr != nil {
 		return nil, f.createErr
 	}
@@ -106,15 +117,16 @@ func (f *fakeNodeStore) Create(_ context.Context, name, hostname, ipAddress stri
 		id = "node-1"
 	}
 	n := &db.Node{
-		ID:             id,
-		Name:           name,
-		Hostname:       hostname,
-		IPAddress:      ipAddress,
-		RuntimeBackend: runtimeBackend,
-		GPUMemoryGB:    gpuMemoryGB,
-		CPUMemoryGB:    cpuMemoryGB,
-		AgentStatus:    db.AgentStatusOffline,
-		RegisteredBy:   registeredBy,
+		ID:              id,
+		Name:            name,
+		Hostname:        hostname,
+		IPAddress:       ipAddress,
+		RuntimeBackend:  runtimeBackend,
+		GPUMemoryGB:     gpuMemoryGB,
+		CPUMemoryGB:     cpuMemoryGB,
+		IsUnifiedMemory: isUnifiedMemory,
+		AgentStatus:     db.AgentStatusOffline,
+		RegisteredBy:    registeredBy,
 	}
 	f.created = append(f.created, n)
 	f.bearerTokenHashes = append(f.bearerTokenHashes, bearerTokenHash)
@@ -501,6 +513,79 @@ func TestService_SetComment(t *testing.T) {
 func TestService_SetComment_UnknownNode(t *testing.T) {
 	svc := newIfaceService(&fakeInterfaceStore{}, &fakeDispatcher{}, &fakeNodeStore{}, &fakeAuditRecorder{})
 	err := svc.SetComment(context.Background(), rbac.Actor{Tier: db.TierAdmin, UserID: "a"}, "nope", "hello")
+	if !errors.Is(err, db.ErrNodeNotFound) {
+		t.Errorf("error = %v, want ErrNodeNotFound", err)
+	}
+}
+
+func TestService_SetMemoryReservedGB(t *testing.T) {
+	admin := rbac.Actor{Tier: db.TierAdmin, UserID: "a"}
+	store := &fakeNodeStore{findResult: &db.Node{ID: "node-1", IsUnifiedMemory: true, GPUMemoryGB: 128}}
+	audit := &fakeAuditRecorder{}
+	svc := newIfaceService(&fakeInterfaceStore{}, &fakeDispatcher{}, store, audit)
+	ctx := context.Background()
+
+	// Admin-only, deliberately stricter than SetComment's
+	// rbac.CanEditNodeComment floor - this is infrastructure
+	// configuration, not an operator annotation.
+	powerDev := rbac.Actor{Tier: db.TierPowerDev, UserID: "p"}
+	if err := svc.SetMemoryReservedGB(ctx, powerDev, "node-1", 16); !errors.Is(err, rbac.ErrNotPermitted) {
+		t.Errorf("PowerDev error = %v, want ErrNotPermitted", err)
+	}
+	if len(store.memoryReservedCalls) != 0 || len(audit.calls) != 0 {
+		t.Fatal("rejected call must not write or audit")
+	}
+
+	if err := svc.SetMemoryReservedGB(ctx, admin, "node-1", 16); err != nil {
+		t.Fatal(err)
+	}
+	if len(store.memoryReservedCalls) != 1 || store.memoryReservedCalls[0] != 16 {
+		t.Errorf("memoryReservedCalls = %v, want [16]", store.memoryReservedCalls)
+	}
+	if len(audit.calls) != 1 || audit.calls[0].action != "set_node_memory_reservation" || audit.calls[0].objectID != "node-1" {
+		t.Errorf("audit = %+v", audit.calls)
+	}
+
+	// Clearing it back to 0 is always allowed, even on a unified-memory
+	// node, since 0 means "no reservation" rather than "reserve nothing
+	// coherent".
+	if err := svc.SetMemoryReservedGB(ctx, admin, "node-1", 0); err != nil {
+		t.Errorf("clearing to 0 error = %v, want nil", err)
+	}
+}
+
+func TestService_SetMemoryReservedGB_Rejections(t *testing.T) {
+	admin := rbac.Actor{Tier: db.TierAdmin, UserID: "a"}
+	ctx := context.Background()
+
+	tests := map[string]struct {
+		node *db.Node
+		gb   float64
+	}{
+		"negative":                      {&db.Node{ID: "node-1", IsUnifiedMemory: true, GPUMemoryGB: 128}, -1},
+		"positive on non-unified node":  {&db.Node{ID: "node-1", IsUnifiedMemory: false, GPUMemoryGB: 128}, 16},
+		"at the node's full GPU memory": {&db.Node{ID: "node-1", IsUnifiedMemory: true, GPUMemoryGB: 128}, 128},
+		"above the node's GPU memory":   {&db.Node{ID: "node-1", IsUnifiedMemory: true, GPUMemoryGB: 128}, 200},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			store := &fakeNodeStore{findResult: tc.node}
+			audit := &fakeAuditRecorder{}
+			svc := newIfaceService(&fakeInterfaceStore{}, &fakeDispatcher{}, store, audit)
+
+			if err := svc.SetMemoryReservedGB(ctx, admin, "node-1", tc.gb); !errors.Is(err, ErrInvalidNode) {
+				t.Errorf("error = %v, want ErrInvalidNode", err)
+			}
+			if len(store.memoryReservedCalls) != 0 || len(audit.calls) != 0 {
+				t.Error("rejected call must not write or audit")
+			}
+		})
+	}
+}
+
+func TestService_SetMemoryReservedGB_UnknownNode(t *testing.T) {
+	svc := newIfaceService(&fakeInterfaceStore{}, &fakeDispatcher{}, &fakeNodeStore{}, &fakeAuditRecorder{})
+	err := svc.SetMemoryReservedGB(context.Background(), rbac.Actor{Tier: db.TierAdmin, UserID: "a"}, "nope", 16)
 	if !errors.Is(err, db.ErrNodeNotFound) {
 		t.Errorf("error = %v, want ErrNodeNotFound", err)
 	}

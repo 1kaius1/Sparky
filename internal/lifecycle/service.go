@@ -25,6 +25,13 @@ type profileLookup interface {
 	FindByID(ctx context.Context, id string) (*db.Profile, error)
 }
 
+// nodeLookup is the subset of *db.NodeRepository this package needs, to
+// read the target node's unified-memory reservation at launch time - same
+// pattern as internal/profiles' own nodeLookup.
+type nodeLookup interface {
+	FindByID(ctx context.Context, id string) (*db.Node, error)
+}
+
 // instanceStore is the subset of *db.RunningInstanceRepository this
 // package needs.
 type instanceStore interface {
@@ -75,6 +82,7 @@ type alertRaiser interface {
 // HandleInstanceResult, wired in as internal/agentconn's OnMessageFunc.
 type Service struct {
 	profiles  profileLookup
+	nodes     nodeLookup
 	instances instanceStore
 	adapters  adapterRegistry
 	dispatch  dispatcher
@@ -87,9 +95,12 @@ type Service struct {
 // HandleInstanceResult, which - as an agentconn.OnMessageFunc - has no
 // return value to propagate an error through, same reasoning as
 // internal/transfers.Service's logger dependency. alertsSvc receives the
-// "instance is dead" alert HandleInstanceHealth raises.
-func NewService(profiles profileLookup, instances instanceStore, adapters adapterRegistry, dispatch dispatcher, audit auditRecorder, alertsSvc alertRaiser, logger *log.Logger) *Service {
-	return &Service{profiles: profiles, instances: instances, adapters: adapters, dispatch: dispatch, audit: audit, alerts: alertsSvc, logger: logger}
+// "instance is dead" alert HandleInstanceHealth raises. nodes is used only
+// to re-check a unified-memory target node's reservation at launch time
+// (SCHEMA.md Nodes' memory_reserved_gb) - everything else LoadInstance
+// needs about the target node still comes through profile/dispatch.
+func NewService(profiles profileLookup, nodes nodeLookup, instances instanceStore, adapters adapterRegistry, dispatch dispatcher, audit auditRecorder, alertsSvc alertRaiser, logger *log.Logger) *Service {
+	return &Service{profiles: profiles, nodes: nodes, instances: instances, adapters: adapters, dispatch: dispatch, audit: audit, alerts: alertsSvc, logger: logger}
 }
 
 // LoadInstance starts a new running instance of params.ProfileID's model,
@@ -183,6 +194,9 @@ func (s *Service) LoadInstance(ctx context.Context, actor rbac.Actor, params Loa
 	if err != nil {
 		return nil, fmt.Errorf("%w: profile %q: %v", ErrInvalidLoad, profile.Name, err)
 	}
+	if err := s.applyUnifiedMemoryReservation(ctx, targetNodeID, &containerOpts); err != nil {
+		return nil, err
+	}
 	var container *agentproto.ContainerOptions
 	if !launchopts.IsZero(containerOpts) {
 		container = &containerOpts
@@ -250,6 +264,40 @@ func (s *Service) LoadInstance(ctx context.Context, actor rbac.Actor, params Loa
 		return nil, fmt.Errorf("record audit: %w", err)
 	}
 	return inst, nil
+}
+
+// applyUnifiedMemoryReservation caps or validates opts.MemoryGB against
+// targetNodeID's unified-memory reservation, if any - see SCHEMA.md Nodes'
+// memory_reserved_gb. A no-op for any node that is not unified-memory or
+// carries no reservation. A memory_gb already set above the available
+// amount is refused: the node's reservation can have increased since the
+// profile was last saved, which internal/profiles.Service.resolve's own
+// save-time check cannot catch. A memory_gb left unset is filled in with
+// the available amount rather than left uncapped - this is what actually
+// enforces the reservation for a profile that never mentions memory_gb at
+// all. Containers (Docker/Podman) backend only, same as container options
+// themselves - a bare-metal profile can never carry a non-zero
+// ContainerOptions (refused at save time), so this is reached only when
+// it's meaningful; a bare-metal unified-memory node gets no enforcement
+// here or anywhere else in this codebase, which has no mechanism to cap a
+// plain process's memory.
+func (s *Service) applyUnifiedMemoryReservation(ctx context.Context, targetNodeID string, opts *agentproto.ContainerOptions) error {
+	node, err := s.nodes.FindByID(ctx, targetNodeID)
+	if err != nil {
+		return fmt.Errorf("look up target node: %w", err)
+	}
+	if !node.IsUnifiedMemory || node.MemoryReservedGB <= 0 {
+		return nil
+	}
+	available := node.GPUMemoryGB - node.MemoryReservedGB
+	if opts.MemoryGB != nil {
+		if *opts.MemoryGB > available {
+			return fmt.Errorf("%w: memory_gb (%.0f GB) exceeds the %.0f GB available on this unified-memory node after its %.0f GB reservation", ErrInvalidLoad, *opts.MemoryGB, available, node.MemoryReservedGB)
+		}
+		return nil
+	}
+	opts.MemoryGB = &available
+	return nil
 }
 
 // UnloadInstance stops a running instance, if actor is permitted to - see

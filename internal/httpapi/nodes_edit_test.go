@@ -106,6 +106,57 @@ func TestHandleUpdateNode(t *testing.T) {
 	}
 }
 
+func TestHandleEditNodeForm_ShowsMemoryReservation(t *testing.T) {
+	registrar := &fakeNodeRegistrar{getNode: &db.Node{ID: "node-1", Name: "spark-1", IsUnifiedMemory: true, GPUMemoryGB: 128, MemoryReservedGB: 16}}
+	api := newNodeEditAPI(t, db.TierAdmin, registrar)
+
+	rec := httptest.NewRecorder()
+	api.Router().ServeHTTP(rec, newAuthenticatedRequest(t, http.MethodGet, "/nodes/node-1/edit", "u-1"))
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), `value="16"`) {
+		t.Errorf("page does not show the current memory reservation: %s", rec.Body.String())
+	}
+}
+
+func TestHandleUpdateNode_MemoryReservedGB(t *testing.T) {
+	tests := []struct {
+		name           string
+		postedValue    string
+		setErr         error
+		wantCode       int
+		wantReservedGB float64
+		wantCallMade   bool
+	}{
+		{"sets a value", "16", nil, http.StatusSeeOther, 16, true},
+		{"blank means zero, not a parse failure", "", nil, http.StatusSeeOther, 0, true},
+		{"non-numeric rejected before the service call", "lots", nil, http.StatusBadRequest, 0, false},
+		{"service rejection redisplays the form", "16", nodes.ErrInvalidNode, http.StatusBadRequest, 16, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			registrar := &fakeNodeRegistrar{getNode: &db.Node{ID: "node-1", Name: "spark-1"}, setMemoryReservedErr: tt.setErr}
+			api := newNodeEditAPI(t, db.TierAdmin, registrar)
+			form := url.Values{"default_transfer_interface": {""}, "memory_reserved_gb": {tt.postedValue}}
+			req := newAuthenticatedFormRequest(t, "/nodes/node-1/edit", "u-1", form)
+			rec := httptest.NewRecorder()
+			api.Router().ServeHTTP(rec, req)
+
+			if rec.Code != tt.wantCode {
+				t.Errorf("status = %d, want %d: %s", rec.Code, tt.wantCode, rec.Body.String())
+			}
+			if (len(registrar.setMemoryReservedCalls) > 0) != tt.wantCallMade {
+				t.Fatalf("calls = %v, want called=%v", registrar.setMemoryReservedCalls, tt.wantCallMade)
+			}
+			if tt.wantCallMade && registrar.setMemoryReservedCalls[0].gb != tt.wantReservedGB {
+				t.Errorf("gb = %v, want %v", registrar.setMemoryReservedCalls[0].gb, tt.wantReservedGB)
+			}
+		})
+	}
+}
+
 func TestHandleRescanInterfaces(t *testing.T) {
 	tests := []struct {
 		name     string

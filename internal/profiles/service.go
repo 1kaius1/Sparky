@@ -197,6 +197,18 @@ func (s *Service) resolve(ctx context.Context, actor rbac.Actor, f Fields, exist
 	if node.RuntimeBackend == db.RuntimeBackendBareMetal && !launchopts.IsZero(opts) {
 		return resolved{}, fmt.Errorf("%w: container options do not apply to a bare-metal node, which runs the engine as a plain process; clear them (environment variables still apply)", ErrInvalidProfile)
 	}
+	// The target node's unified-memory reservation, if any, caps how much
+	// of its shared GPU/system memory pool a container may claim - see
+	// SCHEMA.md Nodes' memory_reserved_gb. A memory_gb left unset is not
+	// checked here: internal/lifecycle.Service.LoadInstance fills it in at
+	// launch time instead, since the node's own reservation can still
+	// change after this profile is saved.
+	if node.IsUnifiedMemory && node.MemoryReservedGB > 0 && opts.MemoryGB != nil {
+		available := node.GPUMemoryGB - node.MemoryReservedGB
+		if *opts.MemoryGB > available {
+			return resolved{}, fmt.Errorf("%w: memory_gb (%.0f GB) exceeds the %.0f GB available on this unified-memory node after its %.0f GB reservation", ErrInvalidProfile, *opts.MemoryGB, available, node.MemoryReservedGB)
+		}
+	}
 
 	canImage, err := s.canFreeTypeImage(ctx, actor)
 	if err != nil {
