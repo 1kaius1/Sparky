@@ -616,6 +616,59 @@ func TestService_CreateProfile_BareMetalNode_RefusesContainerOptionsButAllowsEnv
 	}
 }
 
+// TestService_CreateProfile_UnifiedMemoryNode_RefusesMemoryGBAboveAvailable
+// confirms a target node's unified-memory reservation caps container
+// options' memory_gb at save time - SCHEMA.md Nodes' memory_reserved_gb.
+// Launch-time re-enforcement (internal/lifecycle.Service.LoadInstance) is
+// a separate concern, since the node's reservation can change after a
+// profile is saved - this test is only about the save-time check.
+func TestService_CreateProfile_UnifiedMemoryNode_RefusesMemoryGBAboveAvailable(t *testing.T) {
+	store, nodes, inventory, adapters, audit := testDeps()
+	nodes.node.IsUnifiedMemory = true
+	nodes.node.GPUMemoryGB = 128
+	nodes.node.MemoryReservedGB = 16
+	svc := NewService(store, nodes, inventory, adapters, &fakeOverrideStore{}, audit)
+	actor := rbac.Actor{Tier: db.TierPowerDev, UserID: "pd-1"}
+
+	tooMuch := validFields()
+	tooMuch.ContainerOptions = json.RawMessage(`{"memory_gb":120}`)
+	if _, err := svc.CreateProfile(context.Background(), actor, CreateParams{Fields: tooMuch}); !errors.Is(err, ErrInvalidProfile) || !strings.Contains(err.Error(), "112") {
+		t.Errorf("CreateProfile() with memory_gb above available: error = %v, want an ErrInvalidProfile naming the 112 GB available", err)
+	}
+
+	fits := validFields()
+	fits.ContainerOptions = json.RawMessage(`{"memory_gb":100}`)
+	if _, err := svc.CreateProfile(context.Background(), actor, CreateParams{Fields: fits}); err != nil {
+		t.Errorf("CreateProfile() with memory_gb within the available amount: error = %v, want nil", err)
+	}
+
+	// A profile that never mentions memory_gb at all is not checked here -
+	// internal/lifecycle.Service.LoadInstance fills it in at launch time
+	// instead.
+	unset := validFields()
+	if _, err := svc.CreateProfile(context.Background(), actor, CreateParams{Fields: unset}); err != nil {
+		t.Errorf("CreateProfile() with memory_gb unset: error = %v, want nil", err)
+	}
+}
+
+// TestService_CreateProfile_UnifiedMemoryNode_NoReservation_AllowsAnyMemoryGB
+// confirms the cap only applies once a reservation is actually set - the
+// default MemoryReservedGB of 0 on a freshly registered unified-memory
+// node must not refuse every memory_gb value outright.
+func TestService_CreateProfile_UnifiedMemoryNode_NoReservation_AllowsAnyMemoryGB(t *testing.T) {
+	store, nodes, inventory, adapters, audit := testDeps()
+	nodes.node.IsUnifiedMemory = true
+	nodes.node.GPUMemoryGB = 128
+	svc := NewService(store, nodes, inventory, adapters, &fakeOverrideStore{}, audit)
+	actor := rbac.Actor{Tier: db.TierPowerDev, UserID: "pd-1"}
+
+	fields := validFields()
+	fields.ContainerOptions = json.RawMessage(`{"memory_gb":127}`)
+	if _, err := svc.CreateProfile(context.Background(), actor, CreateParams{Fields: fields}); err != nil {
+		t.Errorf("CreateProfile() error: %v, want nil (no reservation set, so no cap)", err)
+	}
+}
+
 func TestService_CreateProfile_EngineVersion_RoundTrips(t *testing.T) {
 	store, nodes, inventory, adapters, audit := testDeps()
 	svc := NewService(store, nodes, inventory, adapters, &fakeOverrideStore{}, audit)

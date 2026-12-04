@@ -95,12 +95,35 @@ func formatMetricMB(used, total float64) string {
 	return fmt.Sprintf("%.0f MB / %.0f MB", used, total)
 }
 
+// reservedThresholdSuffix marks a chartSeries as a unified-memory node's
+// reservation reference line rather than a real reading - metrics.js
+// matches on this exact suffix to style it as a dashed, muted flat line
+// instead of a themed data series (see buildMemoryPanel below and that
+// file's buildDatasets).
+const reservedThresholdSuffix = " reserved threshold"
+
+// unifiedSuffix marks a series as belonging to a unified-memory node
+// (SCHEMA.md Nodes' is_unified_memory) - GPU memory and system memory are
+// the same physical pool there, not two independent ones, which the two
+// separate chart panels would otherwise suggest.
+const unifiedSuffix = " (unified)"
+
 // buildMetricsChartData groups recent readings into the four chart panels.
 // recentNode/recentGPU come back chronologically (oldest first -
 // db.MetricsRepository/db.GPUMetricsRepository's own ordering), so each
 // series already renders left-to-right on the chart with no reversal
-// needed here.
-func buildMetricsChartData(recentNode []*db.Metric, recentGPU []*db.GPUMetric, nodeNames map[string]string) metricsChartData {
+// needed here. nodesByID is keyed by Node.ID - used both for display names
+// and, for a unified-memory node, to label its series and (when it also
+// has a non-zero MemoryReservedGB) draw a reservation reference line on
+// both memory panels.
+func buildMetricsChartData(recentNode []*db.Metric, recentGPU []*db.GPUMetric, nodesByID map[string]*db.Node) metricsChartData {
+	nodeName := func(id string) string {
+		if n, ok := nodesByID[id]; ok {
+			return n.Name
+		}
+		return ""
+	}
+
 	type gpuKey struct {
 		nodeID string
 		index  int
@@ -108,21 +131,39 @@ func buildMetricsChartData(recentNode []*db.Metric, recentGPU []*db.GPUMetric, n
 	utilByGPU := make(map[gpuKey][]chartPoint)
 	memByGPU := make(map[gpuKey][]chartPoint)
 	var gpuOrder []gpuKey
+	var gpuMinX, gpuMaxX int64
 	for _, m := range recentGPU {
 		key := gpuKey{m.NodeID, m.GPUIndex}
 		if _, ok := utilByGPU[key]; !ok {
 			gpuOrder = append(gpuOrder, key)
 		}
 		x := m.RecordedAt.UnixMilli()
+		if gpuMinX == 0 || x < gpuMinX {
+			gpuMinX = x
+		}
+		if x > gpuMaxX {
+			gpuMaxX = x
+		}
 		utilByGPU[key] = append(utilByGPU[key], chartPoint{X: x, Y: m.UtilizationPct})
 		memByGPU[key] = append(memByGPU[key], chartPoint{X: x, Y: m.MemoryUsedMB})
 	}
 	gpuUtilization := make([]chartSeries, 0, len(gpuOrder))
 	gpuMemory := make([]chartSeries, 0, len(gpuOrder))
+	seenUnifiedGPUNode := make(map[string]bool)
 	for _, key := range gpuOrder {
-		label := fmt.Sprintf("%s GPU %d", nodeNames[key.nodeID], key.index)
-		gpuUtilization = append(gpuUtilization, chartSeries{Label: label, Points: utilByGPU[key]})
-		gpuMemory = append(gpuMemory, chartSeries{Label: label, Points: memByGPU[key]})
+		name := nodeName(key.nodeID)
+		node := nodesByID[key.nodeID]
+		memLabel := name
+		if node != nil && node.IsUnifiedMemory {
+			memLabel += unifiedSuffix
+		}
+		gpuUtilization = append(gpuUtilization, chartSeries{Label: fmt.Sprintf("%s GPU %d", name, key.index), Points: utilByGPU[key]})
+		gpuMemory = append(gpuMemory, chartSeries{Label: fmt.Sprintf("%s GPU %d", memLabel, key.index), Points: memByGPU[key]})
+
+		if node != nil && node.IsUnifiedMemory && node.MemoryReservedGB > 0 && !seenUnifiedGPUNode[key.nodeID] {
+			seenUnifiedGPUNode[key.nodeID] = true
+			gpuMemory = append(gpuMemory, reservedThresholdLine(name, node, gpuMinX, gpuMaxX))
+		}
 	}
 	sort.Slice(gpuUtilization, func(i, j int) bool { return gpuUtilization[i].Label < gpuUtilization[j].Label })
 	sort.Slice(gpuMemory, func(i, j int) bool { return gpuMemory[i].Label < gpuMemory[j].Label })
@@ -130,25 +171,57 @@ func buildMetricsChartData(recentNode []*db.Metric, recentGPU []*db.GPUMetric, n
 	cpuByNode := make(map[string][]chartPoint)
 	memNodeByNode := make(map[string][]chartPoint)
 	var nodeOrder []string
+	var nodeMinX, nodeMaxX int64
 	for _, m := range recentNode {
 		if _, ok := cpuByNode[m.NodeID]; !ok {
 			nodeOrder = append(nodeOrder, m.NodeID)
 		}
 		x := m.RecordedAt.UnixMilli()
+		if nodeMinX == 0 || x < nodeMinX {
+			nodeMinX = x
+		}
+		if x > nodeMaxX {
+			nodeMaxX = x
+		}
 		cpuByNode[m.NodeID] = append(cpuByNode[m.NodeID], chartPoint{X: x, Y: m.CPUUtilizationPct})
 		memNodeByNode[m.NodeID] = append(memNodeByNode[m.NodeID], chartPoint{X: x, Y: m.SystemMemoryUsedMB})
 	}
 	cpu := make([]chartSeries, 0, len(nodeOrder))
 	systemMemory := make([]chartSeries, 0, len(nodeOrder))
 	for _, nodeID := range nodeOrder {
-		label := nodeNames[nodeID]
-		cpu = append(cpu, chartSeries{Label: label, Points: cpuByNode[nodeID]})
-		systemMemory = append(systemMemory, chartSeries{Label: label, Points: memNodeByNode[nodeID]})
+		name := nodeName(nodeID)
+		node := nodesByID[nodeID]
+		memLabel := name
+		if node != nil && node.IsUnifiedMemory {
+			memLabel += unifiedSuffix
+		}
+		cpu = append(cpu, chartSeries{Label: name, Points: cpuByNode[nodeID]})
+		systemMemory = append(systemMemory, chartSeries{Label: memLabel, Points: memNodeByNode[nodeID]})
+
+		if node != nil && node.IsUnifiedMemory && node.MemoryReservedGB > 0 {
+			systemMemory = append(systemMemory, reservedThresholdLine(name, node, nodeMinX, nodeMaxX))
+		}
 	}
 	sort.Slice(cpu, func(i, j int) bool { return cpu[i].Label < cpu[j].Label })
 	sort.Slice(systemMemory, func(i, j int) bool { return systemMemory[i].Label < systemMemory[j].Label })
 
 	return metricsChartData{GPUUtilization: gpuUtilization, GPUMemory: gpuMemory, CPU: cpu, SystemMemory: systemMemory}
+}
+
+// reservedThresholdLine builds the flat reference line a unified-memory
+// node's non-zero MemoryReservedGB draws on a memory panel - two points
+// spanning that panel's own visible time window (minX/maxX, both already
+// Unix milliseconds), at the memory remaining after the reservation
+// (GPUMemoryGB equals CPUMemoryGB for a unified-memory node - see
+// SCHEMA.md Nodes). minX == maxX (a single reading so far) still draws a
+// visible flat line: metrics.js's buildDatasets never collapses a
+// two-point dataset into nothing.
+func reservedThresholdLine(nodeName string, node *db.Node, minX, maxX int64) chartSeries {
+	thresholdMB := (node.GPUMemoryGB - node.MemoryReservedGB) * 1024
+	return chartSeries{
+		Label:  nodeName + reservedThresholdSuffix,
+		Points: []chartPoint{{X: minX, Y: thresholdMB}, {X: maxX, Y: thresholdMB}},
+	}
 }
 
 // runningInfo is one node's currently-running model name and port, if any -
@@ -226,8 +299,10 @@ func (a *API) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	}
 
 	nodeNames := make(map[string]string, len(nodes))
+	nodesByID := make(map[string]*db.Node, len(nodes))
 	for _, n := range nodes {
 		nodeNames[n.ID] = n.Name
+		nodesByID[n.ID] = n
 	}
 	nodeMetrics := make(map[string]*db.Metric, len(latestNode))
 	for _, m := range latestNode {
@@ -263,7 +338,7 @@ func (a *API) handleMetrics(w http.ResponseWriter, r *http.Request) {
 		return rows[i].GPUIndex < rows[j].GPUIndex
 	})
 
-	chartData := buildMetricsChartData(recentNode, recentGPU, nodeNames)
+	chartData := buildMetricsChartData(recentNode, recentGPU, nodesByID)
 
 	// json.Marshal HTML-escapes angle brackets and ampersands by default
 	// (documented behavior, not opted into here) - that's what makes it
@@ -310,12 +385,12 @@ func (a *API) handleMetricsChartData(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	nodeNames := make(map[string]string, len(nodes))
+	nodesByID := make(map[string]*db.Node, len(nodes))
 	for _, n := range nodes {
-		nodeNames[n.ID] = n.Name
+		nodesByID[n.ID] = n
 	}
 
-	data := buildMetricsChartData(recentNode, recentGPU, nodeNames)
+	data := buildMetricsChartData(recentNode, recentGPU, nodesByID)
 
 	w.Header().Set("Content-Type", "application/json")
 	if err := json.NewEncoder(w).Encode(data); err != nil {

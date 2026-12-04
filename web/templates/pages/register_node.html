@@ -38,6 +38,16 @@
     <label for="cpu_memory_gb">CPU memory (GB)</label><br>
     <input type="text" id="cpu_memory_gb" name="cpu_memory_gb" value="{{.Data.Form.CPUMemoryGB}}" required>
   </p>
+  <p>
+    <label for="is_unified_memory">
+      <input type="checkbox" id="is_unified_memory" name="is_unified_memory" {{if .Data.Form.IsUnifiedMemory}}checked{{end}}>
+      Unified memory (a Spark or similar device)
+    </label><br>
+    <small>Check when GPU memory and system memory above are the same physical
+    pool, not two independent ones. Lets this node reserve some of that pool
+    for other GPU-using applications once registered - see the node's Edit
+    page.</small>
+  </p>
   <p><button type="submit">Register</button></p>
 </form>
 {{end}}
