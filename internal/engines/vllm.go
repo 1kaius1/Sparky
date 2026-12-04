@@ -5,7 +5,6 @@ package engines
 import (
 	"encoding/json"
 	"fmt"
-	"reflect"
 	"strconv"
 	"strings"
 )
@@ -154,24 +153,6 @@ func buildVLLMOwnedFlags() map[string]string {
 	return owned
 }
 
-// vllmParamsField returns the field of p whose json tag matches key, or the
-// zero Value if vllmParams (vllm_catalog.go, generated in lockstep with
-// vllmCatalog) has no such field - should not happen in practice, since
-// every catalog entry's Key has a matching struct field by construction,
-// but callers check the second return rather than assume it.
-func vllmParamsField(p *vllmParams, key string) (reflect.Value, bool) {
-	v := reflect.ValueOf(p).Elem()
-	t := v.Type()
-	for i := 0; i < t.NumField(); i++ {
-		tag := t.Field(i).Tag.Get("json")
-		name, _, _ := strings.Cut(tag, ",")
-		if name == key {
-			return v.Field(i), true
-		}
-	}
-	return reflect.Value{}, false
-}
-
 // ValidateParams checks every catalog key present in params against its
 // declared type, enum choices, and (where independently confirmed) numeric
 // range, then the two Sparky-specific rules the catalog cannot express on
@@ -187,7 +168,7 @@ func (vllmAdapter) ValidateParams(params json.RawMessage) error {
 	}
 
 	for _, e := range vllmCatalog {
-		fv, ok := vllmParamsField(&p, e.Key)
+		fv, ok := catalogParamsField(&p, e.Key)
 		if !ok || fv.IsZero() {
 			continue
 		}
@@ -243,15 +224,6 @@ func (vllmAdapter) ValidateParams(params json.RawMessage) error {
 	return validateExtraArgs(p.ExtraArgs, vllmOwnedFlags)
 }
 
-func stringSliceContains(choices []string, s string) bool {
-	for _, c := range choices {
-		if c == s {
-			return true
-		}
-	}
-	return false
-}
-
 // BuildLaunchSpec translates every catalog key present in params into its
 // vllm serve flag, in vllmCatalog's own order: FieldInt/FieldFloat as two
 // argv tokens; FieldString/FieldEnum as one "--flag=value" token (safe
@@ -279,7 +251,7 @@ func (vllmAdapter) BuildLaunchSpec(params json.RawMessage, servedModelName strin
 			}
 			continue
 		}
-		fv, ok := vllmParamsField(&p, e.Key)
+		fv, ok := catalogParamsField(&p, e.Key)
 		if !ok {
 			continue
 		}

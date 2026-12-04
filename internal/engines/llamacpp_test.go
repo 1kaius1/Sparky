@@ -62,8 +62,15 @@ func TestLlamaCPPAdapter_BuildLaunchSpec(t *testing.T) {
 		served string // the profile name passed as the served model name
 		want   []string
 	}{
-		"empty object, no flags":               {`{}`, "", nil},
-		"all known fields":                     {`{"n_gpu_layers":20,"ctx_size":4096,"threads":8}`, "", []string{"--gpu-layers", "20", "--ctx-size", "4096", "--threads", "8"}},
+		"empty object, no flags": {`{}`, "", nil},
+		// Argument order follows llamaCPPCatalog's own order (llama.cpp's
+		// own docs table order: threads, then ctx-size, then gpu-layers,
+		// which sits much later among the MoE-related flags) -
+		// functionally irrelevant to llama.cpp's own arg parser, which
+		// looks up each flag independently regardless of position, so
+		// this is simply the real, deterministic output rather than a
+		// hand-picked order.
+		"all known fields":                     {`{"n_gpu_layers":20,"ctx_size":4096,"threads":8}`, "", []string{"--threads", "8", "--ctx-size", "4096", "--gpu-layers", "20"}},
 		"n_gpu_layers zero (CPU only)":         {`{"n_gpu_layers":0}`, "", []string{"--gpu-layers", "0"}},
 		"alias is the profile name":            {`{"ctx_size":4096}`, "my-profile", []string{"--ctx-size", "4096", "--alias", "my-profile"}},
 		"alias is passed through as one entry": {`{}`, "Qwen3 8B (Q4)", []string{"--alias", "Qwen3 8B (Q4)"}},
@@ -100,9 +107,15 @@ func TestLlamaCPPAdapter_BuildLaunchSpec_InvalidParams(t *testing.T) {
 	}
 }
 
+// --api-key and --spec-draft-n-max are both deliberately excluded from the
+// catalog (server-process/security, and the whole speculative-decoding
+// family that depends on a second model path - PLANNING.md's Decisions Log
+// entry for this catalog) - genuine examples of the extra_args escape
+// hatch this feature leaves in place, not flags that merely lack a typed
+// key yet.
 func TestLlamaCPPAdapter_ExtraArgs(t *testing.T) {
 	a := llamaCPPAdapter{}
-	params := json.RawMessage(`{"ctx_size":8192,"extra_args":["--jinja","--flash-attn","on","--cache-type-k=q8_0"]}`)
+	params := json.RawMessage(`{"ctx_size":8192,"extra_args":["--api-key","secret","--spec-draft-n-max","5"]}`)
 	if err := a.ValidateParams(params); err != nil {
 		t.Fatalf("ValidateParams() error: %v", err)
 	}
@@ -110,7 +123,7 @@ func TestLlamaCPPAdapter_ExtraArgs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildLaunchSpec() error: %v", err)
 	}
-	want := []string{"--ctx-size", "8192", "--alias", "my-profile", "--jinja", "--flash-attn", "on", "--cache-type-k=q8_0"}
+	want := []string{"--ctx-size", "8192", "--alias", "my-profile", "--api-key", "secret", "--spec-draft-n-max", "5"}
 	if !reflect.DeepEqual(spec.Args, want) {
 		t.Errorf("Args = %v, want %v (extra_args last, verbatim)", spec.Args, want)
 	}

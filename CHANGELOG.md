@@ -352,6 +352,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   if unset. No database or `SCHEMA.md` change - `engine_params` is already
   opaque JSONB; this is a Go validation/build-logic and form change only.
   `VERSION` bumped to `0.2.24`.
+- Model profiles: the same flag-catalog treatment the previous entry gave
+  vLLM now covers llama.cpp too - 146 of llama.cpp's own `llama-server`
+  flags (pinned to a recent `llama.cpp` commit), replacing its old 3-key
+  hand-written params with the same typed, validated, form-driven catalog.
+  Excluded the same way as vLLM's own boundary: server-process/security
+  flags (`--api-key`, `--ssl-*`, `--cors-*`, and more), the whole
+  speculative-decoding family (it needs a second model file Sparky's
+  profile has no field for), the multi-model "router" mode, and the model
+  download shortcuts incompatible with Sparky's own Inventory-driven model
+  selection - all still reachable via `extra_args`. The profile form's
+  catalog section now works the same way for either engine type; picking
+  llama.cpp shows its own 3 flag groups instead of vLLM's 18. This is the
+  last MVP engine - Aphrodite stays deferred past 1.0.0, so every engine
+  Sparky supports today now has a real flag catalog instead of a handful of
+  typed keys plus `extra_args`. A new script, `scripts/gen_llamacpp_catalog.py`,
+  generates the catalog from llama.cpp's own published docs, the same
+  reviewed-by-hand, not-`go:generate` approach `gen_vllm_catalog.py` already
+  established. **Behavior changes for an existing llama.cpp profile, on its
+  next edit and save only**: `extra_args` can no longer repeat a flag that
+  now has its own typed key. No database or `SCHEMA.md` change.
+  `VERSION` bumped to `0.2.25`.
 
 ### Fixed
 - Agent: a bare-metal engine's output is now a durable, rotating file
