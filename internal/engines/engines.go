@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 
 	"github.com/1kaius1/Sparky/internal/db"
@@ -166,4 +167,34 @@ func unmarshalParamsObject(params json.RawMessage, dst any) error {
 		return fmt.Errorf("%w: %v", ErrInvalidParams, err)
 	}
 	return nil
+}
+
+// catalogParamsField returns the field of params (a pointer to a generated
+// *Params struct - vllmParams, llamaCPPParams, ...) whose json tag matches
+// key, or the zero Value if there is no such field - should not happen in
+// practice, since every catalog entry's Key has a matching struct field by
+// construction, but callers check the second return rather than assume it.
+// Shared by both adapters' ValidateParams/BuildLaunchSpec.
+func catalogParamsField(params any, key string) (reflect.Value, bool) {
+	v := reflect.ValueOf(params).Elem()
+	t := v.Type()
+	for i := 0; i < t.NumField(); i++ {
+		tag := t.Field(i).Tag.Get("json")
+		name, _, _ := strings.Cut(tag, ",")
+		if name == key {
+			return v.Field(i), true
+		}
+	}
+	return reflect.Value{}, false
+}
+
+// stringSliceContains reports whether s appears in choices - used by both
+// adapters' FieldEnum validation.
+func stringSliceContains(choices []string, s string) bool {
+	for _, c := range choices {
+		if c == s {
+			return true
+		}
+	}
+	return false
 }

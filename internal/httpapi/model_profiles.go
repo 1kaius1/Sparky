@@ -292,12 +292,13 @@ type profileFormValues struct {
 	// means none chosen yet.
 	Entry string
 
-	// VLLMParams holds the vLLM flag-catalog section's submitted/prefilled
-	// values, keyed by engines.CatalogEntry.Key - text for every type (a
-	// FieldBool's value is "yes"/"" like every other checkbox on this
-	// form). Only meaningful when EngineType is vllm; llamacpp keeps using
-	// EngineParamsJSON unchanged, since its own catalog is a later PR.
-	VLLMParams map[string]string
+	// EngineParams holds the selected engine's flag-catalog section
+	// submitted/prefilled values, keyed by engines.CatalogEntry.Key - text
+	// for every type (a FieldBool's value is "yes"/"" like every other
+	// checkbox on this form). Only meaningful when EngineType names an
+	// engine with a catalog (see catalogForEngineType) - an engine with no
+	// catalog yet keeps using EngineParamsJSON unchanged.
+	EngineParams map[string]string
 
 	// EnvText is the environment variables as NAME=value lines. The rest are
 	// the container options as the form shows them - text a person types, one
@@ -366,8 +367,8 @@ func profileFormValuesFromProfile(p *db.Profile) profileFormValues {
 		Entry:            encodeEntry(p.ModelRef, p.Quantization, p.Format),
 	}
 	applyOptionsToForm(&values, p.Env, p.ContainerOptions)
-	if p.EngineType == db.ProfileEngineVLLM {
-		applyVLLMParamsToForm(&values, p.EngineParams)
+	if catalog, ok := catalogForEngineType(p.EngineType); ok {
+		applyCatalogParamsToForm(catalog, &values, p.EngineParams)
 	}
 	return values
 }
@@ -395,8 +396,8 @@ func fieldsFromForm(form profileFormValues) (profiles.Fields, error) {
 	}
 
 	var engineParamsRaw json.RawMessage
-	if db.ProfileEngineType(form.EngineType) == db.ProfileEngineVLLM {
-		raw, err := vllmParamsFromForm(form.VLLMParams)
+	if catalog, ok := catalogForEngineType(db.ProfileEngineType(form.EngineType)); ok {
+		raw, err := catalogParamsFromForm(catalog, form.EngineParams)
 		if err != nil {
 			return profiles.Fields{}, err
 		}
@@ -783,10 +784,10 @@ func (a *API) handleProfileInventoryOptions(w http.ResponseWriter, r *http.Reque
 	a.renderPartial(w, "profile_inventory_options", data)
 }
 
-// vllmCatalogFieldTypeName names an engines.FieldType for the template -
+// catalogFieldTypeName names an engines.FieldType for the template -
 // html/template can't easily compare against the package's own int
 // constants from page data, so the partial branches on this string instead.
-func vllmCatalogFieldTypeName(t engines.FieldType) string {
+func catalogFieldTypeName(t engines.FieldType) string {
 	switch t {
 	case engines.FieldInt:
 		return "int"
@@ -803,10 +804,10 @@ func vllmCatalogFieldTypeName(t engines.FieldType) string {
 	}
 }
 
-// vllmCatalogEntryView is one engines.CatalogEntry plus its current
+// catalogEntryView is one engines.CatalogEntry plus its current
 // submitted/prefilled form value, for the "profile_engine_params_section"
 // partial.
-type vllmCatalogEntryView struct {
+type catalogEntryView struct {
 	Key           string
 	Flag          string
 	TypeName      string
@@ -817,42 +818,66 @@ type vllmCatalogEntryView struct {
 	Value         string
 }
 
-// vllmCatalogGroupView is one of engines.VLLMCatalogGroups()'s groups,
-// rendered as one <details> section - Open is true only for ModelConfig,
-// the group holding the flags people tune most often (dtype, quantization,
-// max_model_len) - every other group starts collapsed, since 234 flags
-// across 18 groups shown open by default would be an overwhelming wall of
-// inputs on every page load (a deliberate divergence from the sidebar's own
-// "always open" convention for a short nav list - see .claude/rules/frontend.md).
-type vllmCatalogGroupView struct {
+// catalogGroupView is one of the selected engine's catalog groups, rendered
+// as one <details> section - Open is true only for the group holding that
+// engine's longest-confirmed keys (vLLM's ModelConfig; llama.cpp's Common
+// params - see defaultOpenCatalogGroup), every other group starts collapsed,
+// since even llama.cpp's smaller, 3-group catalog shown fully open by
+// default would be a lot of inputs on every page load (a deliberate
+// divergence from the sidebar's own "always open" convention for a short
+// nav list - see .claude/rules/frontend.md).
+type catalogGroupView struct {
 	Name    string
 	Open    bool
-	Entries []vllmCatalogEntryView
+	Entries []catalogEntryView
 }
 
 // profileEngineParamsSectionData is the "profile_engine_params_section"
-// partial's view model - EngineType decides which branch renders: vllm gets
-// the catalog-driven Groups, every other engine type keeps the plain
-// EngineParamsJSON textarea unchanged (llamacpp's own catalog is a later PR).
+// partial's view model - a non-empty Groups means the selected engine type
+// has a catalog (see catalogForEngineType) and the partial renders it;
+// otherwise it falls back to the plain EngineParamsJSON textarea, the same
+// path every engine used before any catalog existed.
 type profileEngineParamsSectionData struct {
 	EngineType       string
-	Groups           []vllmCatalogGroupView
+	Groups           []catalogGroupView
 	ExtraArgsValue   string
 	EngineParamsJSON string
 }
 
-func vllmCatalogGroupViews(values map[string]string) []vllmCatalogGroupView {
-	byGroup := make(map[string][]vllmCatalogEntryView)
-	for _, e := range engines.VLLMCatalog() {
-		byGroup[e.Group] = append(byGroup[e.Group], vllmCatalogEntryView{
-			Key: e.Key, Flag: e.Flag, TypeName: vllmCatalogFieldTypeName(e.Type),
+// defaultOpenCatalogGroup names, per engine type, the one catalog group that
+// starts open - see catalogGroupView's own doc comment for why only one.
+var defaultOpenCatalogGroup = map[db.ProfileEngineType]string{
+	db.ProfileEngineVLLM:     "ModelConfig",
+	db.ProfileEngineLlamaCPP: "Common params",
+}
+
+// catalogGroupsForEngineType mirrors catalogForEngineType, returning the
+// same engine's own group ordering (VLLMCatalogGroups/LlamaCPPCatalogGroups)
+// instead of its flat catalog.
+func catalogGroupsForEngineType(engineType db.ProfileEngineType) ([]string, bool) {
+	switch engineType {
+	case db.ProfileEngineVLLM:
+		return engines.VLLMCatalogGroups(), true
+	case db.ProfileEngineLlamaCPP:
+		return engines.LlamaCPPCatalogGroups(), true
+	default:
+		return nil, false
+	}
+}
+
+func catalogGroupViews(engineType db.ProfileEngineType, catalog []engines.CatalogEntry, groupOrder []string, values map[string]string) []catalogGroupView {
+	byGroup := make(map[string][]catalogEntryView)
+	for _, e := range catalog {
+		byGroup[e.Group] = append(byGroup[e.Group], catalogEntryView{
+			Key: e.Key, Flag: e.Flag, TypeName: catalogFieldTypeName(e.Type),
 			Help: e.Help, Default: e.Default, EnumChoices: e.EnumChoices,
 			HasNoneChoice: e.HasNoneChoice, Value: values[e.Key],
 		})
 	}
-	groups := make([]vllmCatalogGroupView, 0, len(byGroup))
-	for _, name := range engines.VLLMCatalogGroups() {
-		groups = append(groups, vllmCatalogGroupView{Name: name, Open: name == "ModelConfig", Entries: byGroup[name]})
+	openGroup := defaultOpenCatalogGroup[engineType]
+	groups := make([]catalogGroupView, 0, len(groupOrder))
+	for _, name := range groupOrder {
+		groups = append(groups, catalogGroupView{Name: name, Open: name == openGroup, Entries: byGroup[name]})
 	}
 	return groups
 }
@@ -860,12 +885,13 @@ func vllmCatalogGroupViews(values map[string]string) []vllmCatalogGroupView {
 // handleProfileEngineParamsSection is GET /profiles/engine-params-section -
 // rendered into the create/edit form whenever engine_type changes (and once
 // on initial page load, via hx-trigger="load"), the same pattern
-// handleProfileInventoryOptions already uses for target_node_id. For vllm it
-// renders one <details> per catalog group; for every other engine type it
-// renders the unchanged raw engine_params textarea, prefilled from
-// prefill_engine_params on the initial load only - an engine-type change
-// does not try to carry values across different flag vocabularies, the same
-// reasoning the node-change case already accepts for the model picker.
+// handleProfileInventoryOptions already uses for target_node_id. An engine
+// type with a catalog (see catalogForEngineType) renders one <details> per
+// catalog group; any other engine type renders the unchanged raw
+// engine_params textarea, prefilled from prefill_engine_params on the
+// initial load only - an engine-type change does not try to carry values
+// across different flag vocabularies, the same reasoning the node-change
+// case already accepts for the model picker.
 func (a *API) handleProfileEngineParamsSection(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	identity, ok := IdentityFromContext(ctx)
@@ -885,23 +911,25 @@ func (a *API) handleProfileEngineParamsSection(w http.ResponseWriter, r *http.Re
 	}
 
 	q := r.URL.Query()
-	engineType := q.Get("engine_type")
+	engineType := db.ProfileEngineType(q.Get("engine_type"))
 
-	if db.ProfileEngineType(engineType) != db.ProfileEngineVLLM {
+	catalog, ok := catalogForEngineType(engineType)
+	if !ok {
 		a.renderPartial(w, "profile_engine_params_section", profileEngineParamsSectionData{
-			EngineType: engineType, EngineParamsJSON: q.Get("prefill_engine_params"),
+			EngineType: string(engineType), EngineParamsJSON: q.Get("prefill_engine_params"),
 		})
 		return
 	}
+	groupOrder, _ := catalogGroupsForEngineType(engineType)
 
-	values := make(map[string]string, len(engines.VLLMCatalog()))
+	values := make(map[string]string, len(catalog))
 	if prefill := q.Get("prefill_engine_params"); prefill != "" {
 		var form profileFormValues
-		applyVLLMParamsToForm(&form, json.RawMessage(prefill))
-		values = form.VLLMParams
+		applyCatalogParamsToForm(catalog, &form, json.RawMessage(prefill))
+		values = form.EngineParams
 	}
 	a.renderPartial(w, "profile_engine_params_section", profileEngineParamsSectionData{
-		EngineType: engineType, Groups: vllmCatalogGroupViews(values), ExtraArgsValue: values["extra_args"],
+		EngineType: string(engineType), Groups: catalogGroupViews(engineType, catalog, groupOrder, values), ExtraArgsValue: values["extra_args"],
 	})
 }
 

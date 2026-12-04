@@ -11,15 +11,16 @@ import (
 	"testing"
 
 	"github.com/1kaius1/Sparky/internal/db"
+	"github.com/1kaius1/Sparky/internal/engines"
 )
 
-func TestVLLMParamsFromForm_EmptyMapProducesEmptyObject(t *testing.T) {
-	raw, err := vllmParamsFromForm(map[string]string{})
+func TestCatalogParamsFromForm_EmptyMapProducesEmptyObject(t *testing.T) {
+	raw, err := catalogParamsFromForm(engines.VLLMCatalog(), map[string]string{})
 	if err != nil {
-		t.Fatalf("vllmParamsFromForm() error: %v", err)
+		t.Fatalf("catalogParamsFromForm() error: %v", err)
 	}
 	if string(raw) != "{}" {
-		t.Errorf("vllmParamsFromForm({}) = %s, want {}", raw)
+		t.Errorf("catalogParamsFromForm({}) = %s, want {}", raw)
 	}
 }
 
@@ -27,7 +28,7 @@ func TestVLLMParamsFromForm_EmptyMapProducesEmptyObject(t *testing.T) {
 // regression table names them, plus extra_args - not a hand-typed field,
 // since the generic conversion loop is what's under test here, not any one
 // flag's existence.
-func TestVLLMParamsFromForm_OnePerType(t *testing.T) {
+func TestCatalogParamsFromForm_VLLM_OnePerType(t *testing.T) {
 	values := map[string]string{
 		"tensor_parallel_size":   "4",         // FieldInt
 		"gpu_memory_utilization": "0.85",      // FieldFloat
@@ -38,9 +39,9 @@ func TestVLLMParamsFromForm_OnePerType(t *testing.T) {
 		"enforce_eager":          "",          // FieldBool, unchecked - omitted
 		"extra_args":             "--foo=bar", // not a catalog key
 	}
-	raw, err := vllmParamsFromForm(values)
+	raw, err := catalogParamsFromForm(engines.VLLMCatalog(), values)
 	if err != nil {
-		t.Fatalf("vllmParamsFromForm() error: %v", err)
+		t.Fatalf("catalogParamsFromForm() error: %v", err)
 	}
 	var got map[string]any
 	if err := json.Unmarshal(raw, &got); err != nil {
@@ -60,16 +61,51 @@ func TestVLLMParamsFromForm_OnePerType(t *testing.T) {
 	}
 }
 
-func TestVLLMParamsFromForm_ParseErrorNamesTheField(t *testing.T) {
+// Same shape, llama.cpp's own catalog - confirms the conversion loop is
+// genuinely catalog-agnostic, not accidentally still vLLM-specific.
+func TestCatalogParamsFromForm_LlamaCPP_OnePerType(t *testing.T) {
+	values := map[string]string{
+		"ctx_size":        "4096",     // FieldInt
+		"yarn_ext_factor": "0.5",      // FieldFloat
+		"grammar":         "root ::=", // FieldString
+		"flash_attn":      "on",       // FieldEnum
+		"lora":            "a\nb",     // FieldStringList
+		"warmup":          "yes",      // FieldBool, checked
+		"special":         "",         // FieldBool, unchecked - omitted
+		"extra_args":      "--api-key secret",
+	}
+	raw, err := catalogParamsFromForm(engines.LlamaCPPCatalog(), values)
+	if err != nil {
+		t.Fatalf("catalogParamsFromForm() error: %v", err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatalf("result is not a JSON object: %v", err)
+	}
+	want := map[string]any{
+		"ctx_size":        float64(4096),
+		"yarn_ext_factor": 0.5,
+		"grammar":         "root ::=",
+		"flash_attn":      "on",
+		"lora":            []any{"a", "b"},
+		"warmup":          true,
+		"extra_args":      []any{"--api-key secret"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("params = %#v, want %#v", got, want)
+	}
+}
+
+func TestCatalogParamsFromForm_ParseErrorNamesTheField(t *testing.T) {
 	tests := map[string]map[string]string{
 		"int":   {"tensor_parallel_size": "many"},
 		"float": {"gpu_memory_utilization": "lots"},
 	}
 	for name, values := range tests {
 		t.Run(name, func(t *testing.T) {
-			_, err := vllmParamsFromForm(values)
+			_, err := catalogParamsFromForm(engines.VLLMCatalog(), values)
 			if err == nil {
-				t.Fatalf("vllmParamsFromForm(%v) accepted", values)
+				t.Fatalf("catalogParamsFromForm(%v) accepted", values)
 			}
 			for key := range values {
 				if !strings.Contains(err.Error(), key) {
@@ -80,7 +116,7 @@ func TestVLLMParamsFromForm_ParseErrorNamesTheField(t *testing.T) {
 	}
 }
 
-func TestApplyVLLMParamsToForm_RoundTrips(t *testing.T) {
+func TestApplyCatalogParamsToForm_RoundTrips(t *testing.T) {
 	values := map[string]string{
 		"tensor_parallel_size": "4",
 		"dtype":                "bfloat16",
@@ -88,33 +124,26 @@ func TestApplyVLLMParamsToForm_RoundTrips(t *testing.T) {
 		"trust_remote_code":    "yes",
 		"extra_args":           "--foo=bar\n--baz",
 	}
-	raw, err := vllmParamsFromForm(values)
+	raw, err := catalogParamsFromForm(engines.VLLMCatalog(), values)
 	if err != nil {
-		t.Fatalf("vllmParamsFromForm() error: %v", err)
+		t.Fatalf("catalogParamsFromForm() error: %v", err)
 	}
 
 	var f profileFormValues
-	applyVLLMParamsToForm(&f, raw)
+	applyCatalogParamsToForm(engines.VLLMCatalog(), &f, raw)
 
-	want := map[string]string{
-		"tensor_parallel_size": "4",
-		"dtype":                "bfloat16",
-		"device_ids":           "0\n1\n2",
-		"trust_remote_code":    "yes",
-		"extra_args":           "--foo=bar\n--baz",
-	}
-	for key, v := range want {
-		if f.VLLMParams[key] != v {
-			t.Errorf("VLLMParams[%q] = %q, want %q", key, f.VLLMParams[key], v)
+	for key, v := range values {
+		if f.EngineParams[key] != v {
+			t.Errorf("EngineParams[%q] = %q, want %q", key, f.EngineParams[key], v)
 		}
 	}
 }
 
-func TestApplyVLLMParamsToForm_UndecodableValueLeavesFieldsBlank(t *testing.T) {
+func TestApplyCatalogParamsToForm_UndecodableValueLeavesFieldsBlank(t *testing.T) {
 	var f profileFormValues
-	applyVLLMParamsToForm(&f, json.RawMessage(`not json`))
-	if len(f.VLLMParams) != 0 {
-		t.Errorf("VLLMParams = %v, want empty for an undecodable engine_params", f.VLLMParams)
+	applyCatalogParamsToForm(engines.VLLMCatalog(), &f, json.RawMessage(`not json`))
+	if len(f.EngineParams) != 0 {
+		t.Errorf("EngineParams = %v, want empty for an undecodable engine_params", f.EngineParams)
 	}
 }
 
@@ -139,7 +168,7 @@ func TestHandleProfileEngineParamsSection_VLLM_RendersCatalogGroups(t *testing.T
 	}
 }
 
-func TestHandleProfileEngineParamsSection_NonVLLM_RendersRawTextarea(t *testing.T) {
+func TestHandleProfileEngineParamsSection_LlamaCPP_RendersCatalogGroups(t *testing.T) {
 	api := profileFormAPI(t, &fakeProfileEditor{})
 	req := newAuthenticatedRequest(t, http.MethodGet, "/profiles/engine-params-section?engine_type=llamacpp", "pd-1")
 	rec := httptest.NewRecorder()
@@ -149,11 +178,40 @@ func TestHandleProfileEngineParamsSection_NonVLLM_RendersRawTextarea(t *testing.
 		t.Fatalf("status = %d (%s)", rec.Code, rec.Body.String())
 	}
 	body := rec.Body.String()
-	if !strings.Contains(body, `name="engine_params"`) {
-		t.Errorf("llamacpp section is missing the raw JSON textarea: %s", body)
+	if !strings.Contains(body, `name="vp_ctx_size"`) {
+		t.Errorf("llamacpp section is missing a known catalog field: %s", body)
+	}
+	if !strings.Contains(body, "Common params") {
+		t.Errorf("llamacpp section is missing a group heading: %s", body)
+	}
+	if strings.Contains(body, `name="engine_params"`) {
+		t.Errorf("llamacpp section unexpectedly shows the raw JSON textarea: %s", body)
 	}
 	if strings.Contains(body, `name="vp_tensor_parallel_size"`) {
 		t.Errorf("llamacpp section unexpectedly shows a vLLM catalog field: %s", body)
+	}
+}
+
+// aphrodite has no adapter and no catalog - the genuine "no catalog yet"
+// fallback case, not reachable through the profile form's own engine_type
+// dropdown (which never offers it), but exercised directly here to confirm
+// catalogForEngineType's fallback path still works for an uncataloged
+// engine type.
+func TestHandleProfileEngineParamsSection_NoCatalog_RendersRawTextarea(t *testing.T) {
+	api := profileFormAPI(t, &fakeProfileEditor{})
+	req := newAuthenticatedRequest(t, http.MethodGet, "/profiles/engine-params-section?engine_type=aphrodite", "pd-1")
+	rec := httptest.NewRecorder()
+	api.Router().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d (%s)", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, `name="engine_params"`) {
+		t.Errorf("uncataloged section is missing the raw JSON textarea: %s", body)
+	}
+	if strings.Contains(body, `name="vp_tensor_parallel_size"`) {
+		t.Errorf("uncataloged section unexpectedly shows a vLLM catalog field: %s", body)
 	}
 }
 

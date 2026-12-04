@@ -8,27 +8,46 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/1kaius1/Sparky/internal/db"
 	"github.com/1kaius1/Sparky/internal/engines"
 )
 
-// The vLLM engine params section of the profile form is driven by
-// engines.VLLMCatalog() - one input per catalog entry, named "vp_<key>" - so
-// this file mirrors profile_options_form.go's own division of labor: parsing
-// text into the JSON shape is this file's job; what the values may be is
-// internal/engines' vllmAdapter.ValidateParams job, run when the profile is
-// saved. Only vLLM profiles use this; llamacpp profiles keep the raw JSON
-// engine_params textarea unchanged, since its own catalog is a later PR.
+// A profile form's engine params section is driven by whichever engine
+// type's own catalog applies - one input per catalog entry, named
+// "vp_<key>" - so this file mirrors profile_options_form.go's own division
+// of labor: parsing text into the JSON shape is this file's job; what the
+// values may be is each internal/engines adapter's own ValidateParams job,
+// run when the profile is saved. An engine type with no catalog yet (today:
+// none of the two offered types - aphrodite has neither a catalog nor an
+// adapter at all) falls back to the unchanged raw JSON engine_params
+// textarea - see catalogForEngineType.
 
-// vllmParamsFromForm builds the engine_params JSON for a vLLM profile from
-// the catalog-driven form fields. A blank value, or an unchecked FieldBool,
-// both mean "omit this key" - the same contract
-// engines.vllmAdapter.BuildLaunchSpec already documents for an absent key.
-func vllmParamsFromForm(values map[string]string) (json.RawMessage, error) {
+// catalogForEngineType returns the flag catalog driving engineType's
+// profile-form section, or ok=false if that engine type has none yet (the
+// raw-JSON-textarea fallback applies). A real lookup, not a
+// vLLM-vs-everything-else special case, so a future cataloged engine - or
+// one added without a catalog yet - needs no caller to change.
+func catalogForEngineType(engineType db.ProfileEngineType) ([]engines.CatalogEntry, bool) {
+	switch engineType {
+	case db.ProfileEngineVLLM:
+		return engines.VLLMCatalog(), true
+	case db.ProfileEngineLlamaCPP:
+		return engines.LlamaCPPCatalog(), true
+	default:
+		return nil, false
+	}
+}
+
+// catalogParamsFromForm builds a profile's engine_params JSON from the
+// catalog-driven form fields. A blank value, or an unchecked FieldBool,
+// both mean "omit this key" - the same contract every adapter's own
+// BuildLaunchSpec already documents for an absent key.
+func catalogParamsFromForm(catalog []engines.CatalogEntry, values map[string]string) (json.RawMessage, error) {
 	params := make(map[string]any, len(values))
 	if extra := textLines(values["extra_args"]); len(extra) > 0 {
 		params["extra_args"] = extra
 	}
-	for _, e := range engines.VLLMCatalog() {
+	for _, e := range catalog {
 		raw, ok := values[e.Key]
 		if !ok {
 			continue
@@ -79,30 +98,30 @@ func vllmParamsFromForm(values map[string]string) (json.RawMessage, error) {
 
 	b, err := json.Marshal(params)
 	if err != nil {
-		return nil, fmt.Errorf("encode vLLM engine params: %w", err)
+		return nil, fmt.Errorf("encode engine params: %w", err)
 	}
 	return b, nil
 }
 
-// applyVLLMParamsToForm fills form.VLLMParams from a stored vLLM profile's
-// engine_params - the inverse of vllmParamsFromForm, for the edit form's
+// applyCatalogParamsToForm fills form.EngineParams from a stored profile's
+// engine_params - the inverse of catalogParamsFromForm, for the edit form's
 // prefill. A key that does not decode as its catalog type leaves that field
 // blank rather than blocking the edit page - the same tolerance
 // applyOptionsToForm already has for container options.
-func applyVLLMParamsToForm(f *profileFormValues, engineParams json.RawMessage) {
+func applyCatalogParamsToForm(catalog []engines.CatalogEntry, f *profileFormValues, engineParams json.RawMessage) {
 	var stored map[string]json.RawMessage
 	if err := json.Unmarshal(engineParams, &stored); err != nil {
 		return
 	}
 
-	values := make(map[string]string, len(engines.VLLMCatalog())+1)
+	values := make(map[string]string, len(catalog)+1)
 	if raw, ok := stored["extra_args"]; ok {
 		var extra []string
 		if err := json.Unmarshal(raw, &extra); err == nil {
 			values["extra_args"] = strings.Join(extra, "\n")
 		}
 	}
-	for _, e := range engines.VLLMCatalog() {
+	for _, e := range catalog {
 		raw, ok := stored[e.Key]
 		if !ok {
 			continue
@@ -135,5 +154,5 @@ func applyVLLMParamsToForm(f *profileFormValues, engineParams json.RawMessage) {
 			}
 		}
 	}
-	f.VLLMParams = values
+	f.EngineParams = values
 }

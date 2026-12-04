@@ -11,7 +11,7 @@ import (
 	"strings"
 
 	"github.com/1kaius1/Sparky/internal/agentproto"
-	"github.com/1kaius1/Sparky/internal/engines"
+	"github.com/1kaius1/Sparky/internal/db"
 	"github.com/1kaius1/Sparky/internal/launchopts"
 )
 
@@ -26,18 +26,23 @@ import (
 // Fields the viewer's form did not render (the host-level container options for
 // someone who may not set them) simply arrive empty.
 func readProfileForm(r *http.Request) profileFormValues {
-	vllmParams := make(map[string]string, len(engines.VLLMCatalog())+1)
-	for _, e := range engines.VLLMCatalog() {
-		vllmParams[e.Key] = r.PostFormValue("vp_" + e.Key)
+	engineType := r.PostFormValue("engine_type")
+	engineParams := map[string]string{
+		// extra_args is not a catalog entry - it is each engine's own
+		// escape hatch for a flag with no typed key, handled specially by
+		// catalogParamsFromForm.
+		"extra_args": r.PostFormValue("vp_extra_args"),
 	}
-	// extra_args is not a catalog entry - it is vLLM's own escape hatch for
-	// a flag with no typed key, handled specially by vllmParamsFromForm.
-	vllmParams["extra_args"] = r.PostFormValue("vp_extra_args")
+	if catalog, ok := catalogForEngineType(db.ProfileEngineType(engineType)); ok {
+		for _, e := range catalog {
+			engineParams[e.Key] = r.PostFormValue("vp_" + e.Key)
+		}
+	}
 
 	return profileFormValues{
-		VLLMParams:       vllmParams,
+		EngineParams:     engineParams,
 		Name:             r.PostFormValue("name"),
-		EngineType:       r.PostFormValue("engine_type"),
+		EngineType:       engineType,
 		EngineParamsJSON: r.PostFormValue("engine_params"),
 		RequiredMemoryGB: r.PostFormValue("required_memory_gb"),
 		EngineVersion:    r.PostFormValue("engine_version"),

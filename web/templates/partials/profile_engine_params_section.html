@@ -1,5 +1,5 @@
 {{define "profile_engine_params_section"}}
-{{if eq .EngineType "vllm"}}
+{{if .Groups}}
 {{range .Groups}}
 <details {{if .Open}}open{{end}}>
   <summary>{{.Name}}</summary>
@@ -11,7 +11,7 @@
     {{else if eq .TypeName "enum"}}
     {{$val := .Value}}
     <select id="vp_{{.Key}}" name="vp_{{.Key}}">
-      <option value="">(vLLM's own default)</option>
+      <option value="">(the engine's own default)</option>
       {{range .EnumChoices}}
       <option value="{{.}}" {{if eq . $val}}selected{{end}}>{{.}}</option>
       {{end}}
@@ -21,7 +21,7 @@
     {{else}}
     <input type="text" id="vp_{{.Key}}" name="vp_{{.Key}}" value="{{.Value}}">
     {{end}}
-    <br><small>{{.Help}}{{if .Default}} Default: <code>{{.Default}}</code>.{{end}}{{if .HasNoneChoice}} Leave blank for vLLM's own default - do not type the word None.{{end}}</small>
+    <br><small>{{.Help}}{{if .Default}} Default: <code>{{.Default}}</code>.{{end}}{{if .HasNoneChoice}} Leave blank for the engine's own default - do not type the word None.{{end}}</small>
   </p>
   {{end}}
 </details>
