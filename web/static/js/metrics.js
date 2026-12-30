@@ -166,14 +166,37 @@
     };
   }
 
+  // reservedThresholdSuffix matches internal/httpapi/metrics.go's own
+  // constant of the same name - a series with this label suffix is a
+  // unified-memory node's reservation reference line, not a real reading,
+  // and is styled as a dashed, muted flat line instead of cycling the
+  // theme's data-series palette.
+  var reservedThresholdSuffix = " reserved threshold";
+
   function buildDatasets(series, targetCount) {
     var colors = themeSeriesColors();
-    return series.map(function (s, i) {
+    var colorIndex = 0;
+    return series.map(function (s) {
+      var isThreshold = s.label.indexOf(reservedThresholdSuffix) === s.label.length - reservedThresholdSuffix.length;
+      if (isThreshold) {
+        return {
+          label: s.label,
+          data: fitSeriesToWidth(s.points, targetCount),
+          borderColor: crosshairColor,
+          backgroundColor: crosshairColor,
+          borderDash: [6, 4],
+          fill: false,
+          tension: 0,
+          pointRadius: 0
+        };
+      }
+      var color = colors[colorIndex % colors.length];
+      colorIndex++;
       return {
         label: s.label,
         data: fitSeriesToWidth(s.points, targetCount),
-        borderColor: colors[i % colors.length],
-        backgroundColor: colors[i % colors.length],
+        borderColor: color,
+        backgroundColor: color,
         fill: false,
         tension: 0.2,
         pointRadius: 2

@@ -170,7 +170,7 @@ func main() {
 	// scheduleService holds the one global time zone every schedule is read in
 	// (the Settings page sets it), and is the zone source for the scheduler.
 	scheduleService := schedule.NewService(db.NewScheduleSettingsRepository(pool), auditRecorder)
-	lifecycleService := lifecycle.NewService(profileRepo, instanceRepo, engineRegistry, agentRegistry, auditRecorder, alertService, logger)
+	lifecycleService := lifecycle.NewService(profileRepo, nodeRepo, instanceRepo, engineRegistry, agentRegistry, auditRecorder, alertService, logger)
 	// containerLogService stores the container logs agents archive before
 	// removing a container (the container_log_chunk handling in onMessage
 	// below) and backs the Container logs pages.

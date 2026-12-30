@@ -23,11 +23,12 @@ import (
 // narrow enough to fake in tests without a real Postgres instance - same
 // pattern as internal/rbac's userStore.
 type nodeStore interface {
-	Create(ctx context.Context, name, hostname, ipAddress string, runtimeBackend db.RuntimeBackend, gpuMemoryGB, cpuMemoryGB float64, registeredBy *string, bearerTokenHash string) (*db.Node, error)
+	Create(ctx context.Context, name, hostname, ipAddress string, runtimeBackend db.RuntimeBackend, gpuMemoryGB, cpuMemoryGB float64, isUnifiedMemory bool, registeredBy *string, bearerTokenHash string) (*db.Node, error)
 	List(ctx context.Context) ([]*db.Node, error)
 	FindByID(ctx context.Context, id string) (*db.Node, error)
 	SetDefaultTransferInterface(ctx context.Context, nodeID string, interfaceName *string) error
 	SetComment(ctx context.Context, nodeID string, comment, updatedBy *string, updatedAt time.Time) error
+	SetMemoryReservedGB(ctx context.Context, nodeID string, gb float64) error
 }
 
 // interfaceStore is the subset of *db.NodeNetworkInterfaceRepository this
@@ -109,7 +110,7 @@ func (s *Service) RegisterNode(ctx context.Context, actor rbac.Actor, params Reg
 	}
 
 	n, err := s.nodes.Create(ctx, params.Name, params.Hostname, params.IPAddress,
-		params.RuntimeBackend, params.GPUMemoryGB, params.CPUMemoryGB, registeredBy,
+		params.RuntimeBackend, params.GPUMemoryGB, params.CPUMemoryGB, params.IsUnifiedMemory, registeredBy,
 		auth.HashNodeToken(token))
 	if err != nil {
 		return nil, "", fmt.Errorf("create node: %w", err)
@@ -331,6 +332,54 @@ func (s *Service) SetComment(ctx context.Context, actor rbac.Actor, nodeID, comm
 
 	detail := map[string]any{"comment": comment}
 	if err := s.audit.Record(ctx, actorID, actor.IsSuperAdmin, "set_node_comment", "node", nodeID, detail); err != nil {
+		return fmt.Errorf("record audit: %w", err)
+	}
+	return nil
+}
+
+// SetMemoryReservedGB records how much of a unified-memory node's shared
+// memory pool a container launch must leave for other GPU-using
+// applications on the node - see SCHEMA.md Nodes' memory_reserved_gb.
+// Unlike IsUnifiedMemory itself (a hardware fact, frozen at registration),
+// this is an operational tuning knob an Admin can revisit after the node
+// has been in use. Gated by rbac.CanManageNodes - the same Admin-only floor
+// as the rest of this table's infrastructure configuration, not the
+// broader rbac.CanEditNodeComment floor SetComment uses. Rejects a
+// positive reservation on a node that is not IsUnifiedMemory (the setting
+// would not mean anything coherent there, same posture as
+// internal/profiles.Service's bare-metal + container-options rejection)
+// and rejects a reservation at or above the node's own GPUMemoryGB
+// (leaving nothing for a launch to use). Always audited
+// ("set_node_memory_reservation"), including for the SuperAdmin.
+func (s *Service) SetMemoryReservedGB(ctx context.Context, actor rbac.Actor, nodeID string, gb float64) error {
+	if !rbac.CanManageNodes(actor) {
+		return rbac.ErrNotPermitted
+	}
+	node, err := s.nodes.FindByID(ctx, nodeID)
+	if err != nil {
+		return err
+	}
+
+	if gb < 0 {
+		return fmt.Errorf("%w: memory_reserved_gb must not be negative", ErrInvalidNode)
+	}
+	if gb > 0 && !node.IsUnifiedMemory {
+		return fmt.Errorf("%w: memory_reserved_gb only applies to a unified-memory node", ErrInvalidNode)
+	}
+	if gb >= node.GPUMemoryGB {
+		return fmt.Errorf("%w: memory_reserved_gb must leave some of the node's %.0f GB for a launch to use", ErrInvalidNode, node.GPUMemoryGB)
+	}
+
+	if err := s.nodes.SetMemoryReservedGB(ctx, nodeID, gb); err != nil {
+		return fmt.Errorf("set memory_reserved_gb for node %s: %w", nodeID, err)
+	}
+
+	var actorID *string
+	if !actor.IsSuperAdmin {
+		actorID = &actor.UserID
+	}
+	detail := map[string]any{"memory_reserved_gb": gb}
+	if err := s.audit.Record(ctx, actorID, actor.IsSuperAdmin, "set_node_memory_reservation", "node", nodeID, detail); err != nil {
 		return fmt.Errorf("record audit: %w", err)
 	}
 	return nil

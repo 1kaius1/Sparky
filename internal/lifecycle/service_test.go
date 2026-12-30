@@ -32,6 +32,25 @@ func (f *fakeProfileLookup) FindByID(_ context.Context, _ string) (*db.Profile, 
 	return f.profile, nil
 }
 
+// fakeNodeLookup implements nodeLookup for tests without a real Postgres.
+// node defaults to a large, non-unified-memory node when unset, so every
+// existing test that has nothing to do with the memory reservation never
+// needs to set one itself.
+type fakeNodeLookup struct {
+	node *db.Node
+	err  error
+}
+
+func (f *fakeNodeLookup) FindByID(_ context.Context, _ string) (*db.Node, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	if f.node != nil {
+		return f.node, nil
+	}
+	return &db.Node{GPUMemoryGB: 999, CPUMemoryGB: 999}, nil
+}
+
 // fakeInstanceStore implements instanceStore for tests, recording calls
 // and letting a test control each result - same pattern as
 // internal/nodes' fakeNodeStore.
@@ -241,7 +260,7 @@ func testProfile() *db.Profile {
 }
 
 func newTestService(profile *db.Profile, instances *fakeInstanceStore, adapters *fakeAdapterRegistry, dispatch *fakeDispatcher, audit *fakeAuditRecorder) *Service {
-	return NewService(&fakeProfileLookup{profile: profile}, instances, adapters, dispatch, audit, &fakeAlertRaiser{}, testLogger())
+	return NewService(&fakeProfileLookup{profile: profile}, &fakeNodeLookup{}, instances, adapters, dispatch, audit, &fakeAlertRaiser{}, testLogger())
 }
 
 func TestService_LoadInstance_PermittedByDeveloper(t *testing.T) {
@@ -425,6 +444,81 @@ func TestService_LoadInstance_CorruptEnvOrContainerOptions_RefusedBeforeInstance
 	}
 }
 
+// TestService_LoadInstance_UnifiedMemoryNode_AutoFillsMemoryGBWhenUnset is
+// the actual enforcement this feature exists for (SCHEMA.md Nodes'
+// memory_reserved_gb): a profile that never mentions memory_gb still gets
+// a real cgroup cap on a unified-memory node, with no action from whoever
+// wrote the profile.
+func TestService_LoadInstance_UnifiedMemoryNode_AutoFillsMemoryGBWhenUnset(t *testing.T) {
+	instances := &fakeInstanceStore{nextID: "instance-1"}
+	adapters := &fakeAdapterRegistry{adapter: fakeAdapter{spec: engines.LaunchSpec{}}}
+	dispatch := &fakeDispatcher{connected: true}
+	profile := testProfile()
+	node := &db.Node{ID: "node-1", IsUnifiedMemory: true, GPUMemoryGB: 128, MemoryReservedGB: 16}
+	svc := NewService(&fakeProfileLookup{profile: profile}, &fakeNodeLookup{node: node}, instances, adapters, dispatch, &fakeAuditRecorder{}, &fakeAlertRaiser{}, testLogger())
+
+	if _, err := svc.LoadInstance(context.Background(), rbac.Actor{Tier: db.TierDeveloper, UserID: "dev-1"}, LoadParams{ProfileID: "profile-1"}); err != nil {
+		t.Fatalf("LoadInstance() error: %v", err)
+	}
+
+	var payload agentproto.LoadInstance
+	if err := dispatch.sent[0].DecodePayload(&payload); err != nil {
+		t.Fatalf("decode load_instance payload: %v", err)
+	}
+	if payload.Container == nil || payload.Container.MemoryGB == nil || *payload.Container.MemoryGB != 112 {
+		t.Errorf("Container.MemoryGB = %+v, want 112 (128 GB - 16 GB reserved)", payload.Container)
+	}
+}
+
+// TestService_LoadInstance_UnifiedMemoryNode_RefusesMemoryGBAboveAvailable
+// covers the drift internal/profiles.Service's own save-time check cannot:
+// the node's reservation increased after the profile was last saved.
+func TestService_LoadInstance_UnifiedMemoryNode_RefusesMemoryGBAboveAvailable(t *testing.T) {
+	instances := &fakeInstanceStore{nextID: "instance-1"}
+	adapters := &fakeAdapterRegistry{adapter: fakeAdapter{spec: engines.LaunchSpec{}}}
+	dispatch := &fakeDispatcher{connected: true}
+	profile := testProfile()
+	profile.ContainerOptions = json.RawMessage(`{"memory_gb":120}`)
+	node := &db.Node{ID: "node-1", IsUnifiedMemory: true, GPUMemoryGB: 128, MemoryReservedGB: 16}
+	svc := NewService(&fakeProfileLookup{profile: profile}, &fakeNodeLookup{node: node}, instances, adapters, dispatch, &fakeAuditRecorder{}, &fakeAlertRaiser{}, testLogger())
+
+	_, err := svc.LoadInstance(context.Background(), rbac.Actor{Tier: db.TierDeveloper, UserID: "dev-1"}, LoadParams{ProfileID: "profile-1"})
+	if !errors.Is(err, ErrInvalidLoad) {
+		t.Errorf("LoadInstance() error = %v, want ErrInvalidLoad", err)
+	}
+	if len(dispatch.sent) != 0 {
+		t.Error("a load_instance was dispatched for memory_gb above the node's available amount")
+	}
+	if len(instances.created) != 0 {
+		t.Error("a running_instances row was created despite the refused load")
+	}
+}
+
+// TestService_LoadInstance_UnifiedMemoryNode_MemoryGBWithinAvailable_Unchanged
+// confirms an explicit memory_gb that already fits is passed through as-is,
+// not overwritten by the auto-fill path.
+func TestService_LoadInstance_UnifiedMemoryNode_MemoryGBWithinAvailable_Unchanged(t *testing.T) {
+	instances := &fakeInstanceStore{nextID: "instance-1"}
+	adapters := &fakeAdapterRegistry{adapter: fakeAdapter{spec: engines.LaunchSpec{}}}
+	dispatch := &fakeDispatcher{connected: true}
+	profile := testProfile()
+	profile.ContainerOptions = json.RawMessage(`{"memory_gb":50}`)
+	node := &db.Node{ID: "node-1", IsUnifiedMemory: true, GPUMemoryGB: 128, MemoryReservedGB: 16}
+	svc := NewService(&fakeProfileLookup{profile: profile}, &fakeNodeLookup{node: node}, instances, adapters, dispatch, &fakeAuditRecorder{}, &fakeAlertRaiser{}, testLogger())
+
+	if _, err := svc.LoadInstance(context.Background(), rbac.Actor{Tier: db.TierDeveloper, UserID: "dev-1"}, LoadParams{ProfileID: "profile-1"}); err != nil {
+		t.Fatalf("LoadInstance() error: %v", err)
+	}
+
+	var payload agentproto.LoadInstance
+	if err := dispatch.sent[0].DecodePayload(&payload); err != nil {
+		t.Fatalf("decode load_instance payload: %v", err)
+	}
+	if payload.Container == nil || payload.Container.MemoryGB == nil || *payload.Container.MemoryGB != 50 {
+		t.Errorf("Container.MemoryGB = %+v, want the unchanged explicit 50", payload.Container)
+	}
+}
+
 func TestService_LoadInstance_ImageOverride_ReachesEnvelope(t *testing.T) {
 	instances := &fakeInstanceStore{nextID: "instance-1"}
 	adapters := &fakeAdapterRegistry{adapter: fakeAdapter{spec: engines.LaunchSpec{Image: "vllm/vllm-openai:latest"}}}
@@ -522,7 +616,7 @@ func TestService_LoadInstance_InvalidParams(t *testing.T) {
 
 func TestService_LoadInstance_ProfileNotFound(t *testing.T) {
 	profiles := &fakeProfileLookup{err: db.ErrProfileNotFound}
-	svc := NewService(profiles, &fakeInstanceStore{}, &fakeAdapterRegistry{adapter: fakeAdapter{}}, &fakeDispatcher{connected: true}, &fakeAuditRecorder{}, &fakeAlertRaiser{}, testLogger())
+	svc := NewService(profiles, &fakeNodeLookup{}, &fakeInstanceStore{}, &fakeAdapterRegistry{adapter: fakeAdapter{}}, &fakeDispatcher{connected: true}, &fakeAuditRecorder{}, &fakeAlertRaiser{}, testLogger())
 	actor := rbac.Actor{IsSuperAdmin: true}
 
 	_, err := svc.LoadInstance(context.Background(), actor, LoadParams{ProfileID: "missing"})
@@ -670,7 +764,7 @@ func TestService_UnloadInstance_Success(t *testing.T) {
 	instances := &fakeInstanceStore{findByIDResult: runningInstance()}
 	dispatch := &fakeDispatcher{connected: true}
 	audit := &fakeAuditRecorder{}
-	svc := NewService(&fakeProfileLookup{}, instances, &fakeAdapterRegistry{}, dispatch, audit, &fakeAlertRaiser{}, testLogger())
+	svc := NewService(&fakeProfileLookup{}, &fakeNodeLookup{}, instances, &fakeAdapterRegistry{}, dispatch, audit, &fakeAlertRaiser{}, testLogger())
 	actor := rbac.Actor{Tier: db.TierDeveloper, UserID: "dev-1"}
 
 	got, err := svc.UnloadInstance(context.Background(), actor, "instance-1")
@@ -714,7 +808,7 @@ func TestService_UnloadInstance_DispatchFails(t *testing.T) {
 	instances := &fakeInstanceStore{findByIDResult: runningInstance()}
 	dispatch := &fakeDispatcher{connected: true, sendErr: errors.New("connection reset")}
 	audit := &fakeAuditRecorder{}
-	svc := NewService(&fakeProfileLookup{}, instances, &fakeAdapterRegistry{}, dispatch, audit, &fakeAlertRaiser{}, testLogger())
+	svc := NewService(&fakeProfileLookup{}, &fakeNodeLookup{}, instances, &fakeAdapterRegistry{}, dispatch, audit, &fakeAlertRaiser{}, testLogger())
 	actor := rbac.Actor{Tier: db.TierDeveloper, UserID: "dev-1"}
 
 	_, err := svc.UnloadInstance(context.Background(), actor, "instance-1")
@@ -751,7 +845,7 @@ func TestService_UnloadInstance_DispatchFails_SetStatusAlsoFails(t *testing.T) {
 	}
 	dispatch := &fakeDispatcher{connected: true, sendErr: errors.New("connection reset")}
 	audit := &fakeAuditRecorder{}
-	svc := NewService(&fakeProfileLookup{}, instances, &fakeAdapterRegistry{}, dispatch, audit, &fakeAlertRaiser{}, testLogger())
+	svc := NewService(&fakeProfileLookup{}, &fakeNodeLookup{}, instances, &fakeAdapterRegistry{}, dispatch, audit, &fakeAlertRaiser{}, testLogger())
 	actor := rbac.Actor{Tier: db.TierDeveloper, UserID: "dev-1"}
 
 	_, err := svc.UnloadInstance(context.Background(), actor, "instance-1")
@@ -765,7 +859,7 @@ func TestService_UnloadInstance_DispatchFails_SetStatusAlsoFails(t *testing.T) {
 
 func TestService_UnloadInstance_NotPermitted(t *testing.T) {
 	instances := &fakeInstanceStore{findByIDResult: runningInstance()}
-	svc := NewService(&fakeProfileLookup{}, instances, &fakeAdapterRegistry{}, &fakeDispatcher{connected: true}, &fakeAuditRecorder{}, &fakeAlertRaiser{}, testLogger())
+	svc := NewService(&fakeProfileLookup{}, &fakeNodeLookup{}, instances, &fakeAdapterRegistry{}, &fakeDispatcher{connected: true}, &fakeAuditRecorder{}, &fakeAlertRaiser{}, testLogger())
 	actor := rbac.Actor{Tier: db.TierReadOnly, UserID: "user-1"}
 
 	_, err := svc.UnloadInstance(context.Background(), actor, "instance-1")
@@ -779,7 +873,7 @@ func TestService_UnloadInstance_NotPermitted(t *testing.T) {
 
 func TestService_UnloadInstance_NotFound(t *testing.T) {
 	instances := &fakeInstanceStore{}
-	svc := NewService(&fakeProfileLookup{}, instances, &fakeAdapterRegistry{}, &fakeDispatcher{connected: true}, &fakeAuditRecorder{}, &fakeAlertRaiser{}, testLogger())
+	svc := NewService(&fakeProfileLookup{}, &fakeNodeLookup{}, instances, &fakeAdapterRegistry{}, &fakeDispatcher{connected: true}, &fakeAuditRecorder{}, &fakeAlertRaiser{}, testLogger())
 	actor := rbac.Actor{IsSuperAdmin: true}
 
 	_, err := svc.UnloadInstance(context.Background(), actor, "missing")
@@ -793,7 +887,7 @@ func TestService_UnloadInstance_NotRunning(t *testing.T) {
 	inst.Status = db.RunningInstanceStatusStopped
 	instances := &fakeInstanceStore{findByIDResult: inst}
 	dispatch := &fakeDispatcher{connected: true}
-	svc := NewService(&fakeProfileLookup{}, instances, &fakeAdapterRegistry{}, dispatch, &fakeAuditRecorder{}, &fakeAlertRaiser{}, testLogger())
+	svc := NewService(&fakeProfileLookup{}, &fakeNodeLookup{}, instances, &fakeAdapterRegistry{}, dispatch, &fakeAuditRecorder{}, &fakeAlertRaiser{}, testLogger())
 	actor := rbac.Actor{IsSuperAdmin: true}
 
 	_, err := svc.UnloadInstance(context.Background(), actor, "instance-1")
@@ -808,7 +902,7 @@ func TestService_UnloadInstance_NotRunning(t *testing.T) {
 func TestService_UnloadInstance_TargetNodeOffline(t *testing.T) {
 	instances := &fakeInstanceStore{findByIDResult: runningInstance()}
 	dispatch := &fakeDispatcher{connected: false}
-	svc := NewService(&fakeProfileLookup{}, instances, &fakeAdapterRegistry{}, dispatch, &fakeAuditRecorder{}, &fakeAlertRaiser{}, testLogger())
+	svc := NewService(&fakeProfileLookup{}, &fakeNodeLookup{}, instances, &fakeAdapterRegistry{}, dispatch, &fakeAuditRecorder{}, &fakeAlertRaiser{}, testLogger())
 	actor := rbac.Actor{IsSuperAdmin: true}
 
 	_, err := svc.UnloadInstance(context.Background(), actor, "instance-1")
@@ -831,7 +925,7 @@ func newInstanceResultEnvelope(t *testing.T, result agentproto.InstanceResult) a
 
 func TestService_HandleInstanceResult_Running_SetsActualPort(t *testing.T) {
 	instances := &fakeInstanceStore{}
-	svc := NewService(&fakeProfileLookup{}, instances, &fakeAdapterRegistry{}, &fakeDispatcher{}, &fakeAuditRecorder{}, &fakeAlertRaiser{}, testLogger())
+	svc := NewService(&fakeProfileLookup{}, &fakeNodeLookup{}, instances, &fakeAdapterRegistry{}, &fakeDispatcher{}, &fakeAuditRecorder{}, &fakeAlertRaiser{}, testLogger())
 
 	env := newInstanceResultEnvelope(t, agentproto.InstanceResult{InstanceID: "instance-1", Status: agentproto.InstanceStatusRunning, ActualPort: 8000})
 	svc.HandleInstanceResult("node-1", env)
@@ -850,7 +944,7 @@ func TestService_HandleInstanceResult_Running_SetsActualPort(t *testing.T) {
 
 func TestService_HandleInstanceResult_Failed_SetsErrorMessage(t *testing.T) {
 	instances := &fakeInstanceStore{}
-	svc := NewService(&fakeProfileLookup{}, instances, &fakeAdapterRegistry{}, &fakeDispatcher{}, &fakeAuditRecorder{}, &fakeAlertRaiser{}, testLogger())
+	svc := NewService(&fakeProfileLookup{}, &fakeNodeLookup{}, instances, &fakeAdapterRegistry{}, &fakeDispatcher{}, &fakeAuditRecorder{}, &fakeAlertRaiser{}, testLogger())
 
 	env := newInstanceResultEnvelope(t, agentproto.InstanceResult{InstanceID: "instance-1", Status: agentproto.InstanceStatusFailed, ErrorMessage: "image pull failed"})
 	svc.HandleInstanceResult("node-1", env)
@@ -872,7 +966,7 @@ func TestService_HandleInstanceResult_Failed_SetsErrorMessage(t *testing.T) {
 
 func TestService_HandleInstanceResult_Stopped(t *testing.T) {
 	instances := &fakeInstanceStore{}
-	svc := NewService(&fakeProfileLookup{}, instances, &fakeAdapterRegistry{}, &fakeDispatcher{}, &fakeAuditRecorder{}, &fakeAlertRaiser{}, testLogger())
+	svc := NewService(&fakeProfileLookup{}, &fakeNodeLookup{}, instances, &fakeAdapterRegistry{}, &fakeDispatcher{}, &fakeAuditRecorder{}, &fakeAlertRaiser{}, testLogger())
 
 	env := newInstanceResultEnvelope(t, agentproto.InstanceResult{InstanceID: "instance-1", Status: agentproto.InstanceStatusStopped})
 	svc.HandleInstanceResult("node-1", env)
@@ -884,7 +978,7 @@ func TestService_HandleInstanceResult_Stopped(t *testing.T) {
 
 func TestService_HandleInstanceResult_IgnoresOtherMessageTypes(t *testing.T) {
 	instances := &fakeInstanceStore{}
-	svc := NewService(&fakeProfileLookup{}, instances, &fakeAdapterRegistry{}, &fakeDispatcher{}, &fakeAuditRecorder{}, &fakeAlertRaiser{}, testLogger())
+	svc := NewService(&fakeProfileLookup{}, &fakeNodeLookup{}, instances, &fakeAdapterRegistry{}, &fakeDispatcher{}, &fakeAuditRecorder{}, &fakeAlertRaiser{}, testLogger())
 
 	env, err := agentproto.NewEnvelope(agentproto.TypeHeartbeat, "", agentproto.Heartbeat{})
 	if err != nil {
@@ -899,7 +993,7 @@ func TestService_HandleInstanceResult_IgnoresOtherMessageTypes(t *testing.T) {
 
 func TestService_HandleInstanceResult_MalformedPayload_Ignored(t *testing.T) {
 	instances := &fakeInstanceStore{}
-	svc := NewService(&fakeProfileLookup{}, instances, &fakeAdapterRegistry{}, &fakeDispatcher{}, &fakeAuditRecorder{}, &fakeAlertRaiser{}, testLogger())
+	svc := NewService(&fakeProfileLookup{}, &fakeNodeLookup{}, instances, &fakeAdapterRegistry{}, &fakeDispatcher{}, &fakeAuditRecorder{}, &fakeAlertRaiser{}, testLogger())
 
 	env := agentproto.Envelope{Type: agentproto.TypeInstanceResult, Payload: []byte(`{"instance_id": 123}`)}
 	svc.HandleInstanceResult("node-1", env)
@@ -911,7 +1005,7 @@ func TestService_HandleInstanceResult_MalformedPayload_Ignored(t *testing.T) {
 
 func TestService_HandleInstanceResult_UnknownStatus_Ignored(t *testing.T) {
 	instances := &fakeInstanceStore{}
-	svc := NewService(&fakeProfileLookup{}, instances, &fakeAdapterRegistry{}, &fakeDispatcher{}, &fakeAuditRecorder{}, &fakeAlertRaiser{}, testLogger())
+	svc := NewService(&fakeProfileLookup{}, &fakeNodeLookup{}, instances, &fakeAdapterRegistry{}, &fakeDispatcher{}, &fakeAuditRecorder{}, &fakeAlertRaiser{}, testLogger())
 
 	env := newInstanceResultEnvelope(t, agentproto.InstanceResult{InstanceID: "instance-1", Status: "unknown_status"})
 	svc.HandleInstanceResult("node-1", env)
@@ -932,7 +1026,7 @@ func newInstanceHealthEnvelope(t *testing.T, health agentproto.InstanceHealth) a
 
 func TestService_HandleInstanceHealth_Healthy_WithDetail(t *testing.T) {
 	instances := &fakeInstanceStore{}
-	svc := NewService(&fakeProfileLookup{}, instances, &fakeAdapterRegistry{}, &fakeDispatcher{}, &fakeAuditRecorder{}, &fakeAlertRaiser{}, testLogger())
+	svc := NewService(&fakeProfileLookup{}, &fakeNodeLookup{}, instances, &fakeAdapterRegistry{}, &fakeDispatcher{}, &fakeAuditRecorder{}, &fakeAlertRaiser{}, testLogger())
 
 	checkedAt := time.Now().Truncate(time.Second)
 	env := newInstanceHealthEnvelope(t, agentproto.InstanceHealth{
@@ -963,7 +1057,7 @@ func TestService_HandleInstanceHealth_Healthy_WithDetail(t *testing.T) {
 
 func TestService_HandleInstanceHealth_Unhealthy_NoDetail(t *testing.T) {
 	instances := &fakeInstanceStore{}
-	svc := NewService(&fakeProfileLookup{}, instances, &fakeAdapterRegistry{}, &fakeDispatcher{}, &fakeAuditRecorder{}, &fakeAlertRaiser{}, testLogger())
+	svc := NewService(&fakeProfileLookup{}, &fakeNodeLookup{}, instances, &fakeAdapterRegistry{}, &fakeDispatcher{}, &fakeAuditRecorder{}, &fakeAlertRaiser{}, testLogger())
 
 	env := newInstanceHealthEnvelope(t, agentproto.InstanceHealth{InstanceID: "instance-1", Status: agentproto.InstanceHealthStatusUnhealthy, CheckedAt: time.Now()})
 	svc.HandleInstanceHealth("node-1", env)
@@ -982,7 +1076,7 @@ func TestService_HandleInstanceHealth_Unhealthy_NoDetail(t *testing.T) {
 
 func TestService_HandleInstanceHealth_Dead_RecordsDeadAndLeavesLifecycleStatusAlone(t *testing.T) {
 	instances := &fakeInstanceStore{}
-	svc := NewService(&fakeProfileLookup{}, instances, &fakeAdapterRegistry{}, &fakeDispatcher{}, &fakeAuditRecorder{}, &fakeAlertRaiser{}, testLogger())
+	svc := NewService(&fakeProfileLookup{}, &fakeNodeLookup{}, instances, &fakeAdapterRegistry{}, &fakeDispatcher{}, &fakeAuditRecorder{}, &fakeAlertRaiser{}, testLogger())
 
 	env := newInstanceHealthEnvelope(t, agentproto.InstanceHealth{InstanceID: "instance-1", Status: agentproto.InstanceHealthStatusDead, CheckedAt: time.Now()})
 	svc.HandleInstanceHealth("node-1", env)
@@ -1002,7 +1096,7 @@ func TestService_HandleInstanceHealth_Dead_RecordsDeadAndLeavesLifecycleStatusAl
 
 func TestService_HandleInstanceHealth_IgnoresOtherMessageTypes(t *testing.T) {
 	instances := &fakeInstanceStore{}
-	svc := NewService(&fakeProfileLookup{}, instances, &fakeAdapterRegistry{}, &fakeDispatcher{}, &fakeAuditRecorder{}, &fakeAlertRaiser{}, testLogger())
+	svc := NewService(&fakeProfileLookup{}, &fakeNodeLookup{}, instances, &fakeAdapterRegistry{}, &fakeDispatcher{}, &fakeAuditRecorder{}, &fakeAlertRaiser{}, testLogger())
 
 	env, err := agentproto.NewEnvelope(agentproto.TypeHeartbeat, "", agentproto.Heartbeat{})
 	if err != nil {
@@ -1017,7 +1111,7 @@ func TestService_HandleInstanceHealth_IgnoresOtherMessageTypes(t *testing.T) {
 
 func TestService_HandleInstanceHealth_MalformedPayload_Ignored(t *testing.T) {
 	instances := &fakeInstanceStore{}
-	svc := NewService(&fakeProfileLookup{}, instances, &fakeAdapterRegistry{}, &fakeDispatcher{}, &fakeAuditRecorder{}, &fakeAlertRaiser{}, testLogger())
+	svc := NewService(&fakeProfileLookup{}, &fakeNodeLookup{}, instances, &fakeAdapterRegistry{}, &fakeDispatcher{}, &fakeAuditRecorder{}, &fakeAlertRaiser{}, testLogger())
 
 	env := agentproto.Envelope{Type: agentproto.TypeInstanceHealth, Payload: []byte(`{"instance_id": 123}`)}
 	svc.HandleInstanceHealth("node-1", env)
@@ -1029,7 +1123,7 @@ func TestService_HandleInstanceHealth_MalformedPayload_Ignored(t *testing.T) {
 
 func TestService_HandleInstanceHealth_UnknownStatus_Ignored(t *testing.T) {
 	instances := &fakeInstanceStore{}
-	svc := NewService(&fakeProfileLookup{}, instances, &fakeAdapterRegistry{}, &fakeDispatcher{}, &fakeAuditRecorder{}, &fakeAlertRaiser{}, testLogger())
+	svc := NewService(&fakeProfileLookup{}, &fakeNodeLookup{}, instances, &fakeAdapterRegistry{}, &fakeDispatcher{}, &fakeAuditRecorder{}, &fakeAlertRaiser{}, testLogger())
 
 	env := newInstanceHealthEnvelope(t, agentproto.InstanceHealth{InstanceID: "instance-1", Status: "unknown_status"})
 	svc.HandleInstanceHealth("node-1", env)
@@ -1045,7 +1139,7 @@ func TestService_ReconcileNode_DispatchesCheckInstancePerRunningRow(t *testing.T
 		{ID: "instance-2", Status: db.RunningInstanceStatusRunning},
 	}}
 	dispatch := &fakeDispatcher{connected: true}
-	svc := NewService(&fakeProfileLookup{}, instances, &fakeAdapterRegistry{}, dispatch, &fakeAuditRecorder{}, &fakeAlertRaiser{}, testLogger())
+	svc := NewService(&fakeProfileLookup{}, &fakeNodeLookup{}, instances, &fakeAdapterRegistry{}, dispatch, &fakeAuditRecorder{}, &fakeAlertRaiser{}, testLogger())
 
 	svc.ReconcileNode(context.Background(), "node-1")
 
@@ -1096,7 +1190,7 @@ func TestService_ReconcileNode_CarriesPortAndEngineType(t *testing.T) {
 	}}
 	dispatch := &fakeDispatcher{connected: true}
 	profiles := &fakeProfileLookup{profile: &db.Profile{ID: "profile-1", EngineType: db.ProfileEngineVLLM}}
-	svc := NewService(profiles, instances, &fakeAdapterRegistry{}, dispatch, &fakeAuditRecorder{}, &fakeAlertRaiser{}, testLogger())
+	svc := NewService(profiles, &fakeNodeLookup{}, instances, &fakeAdapterRegistry{}, dispatch, &fakeAuditRecorder{}, &fakeAlertRaiser{}, testLogger())
 
 	svc.ReconcileNode(context.Background(), "node-1")
 
@@ -1114,7 +1208,7 @@ func TestService_ReconcileNode_ProfileLookupFails_StillChecksLiveness(t *testing
 		{ID: "instance-1", ProfileID: "profile-1", Status: db.RunningInstanceStatusRunning, ActualPort: &port},
 	}}
 	dispatch := &fakeDispatcher{connected: true}
-	svc := NewService(&fakeProfileLookup{err: errors.New("db down")}, instances, &fakeAdapterRegistry{}, dispatch, &fakeAuditRecorder{}, &fakeAlertRaiser{}, testLogger())
+	svc := NewService(&fakeProfileLookup{err: errors.New("db down")}, &fakeNodeLookup{}, instances, &fakeAdapterRegistry{}, dispatch, &fakeAuditRecorder{}, &fakeAlertRaiser{}, testLogger())
 
 	svc.ReconcileNode(context.Background(), "node-1")
 
@@ -1133,7 +1227,7 @@ func TestService_ReconcileNode_NoRecordedPort_SendsNone(t *testing.T) {
 	}}
 	dispatch := &fakeDispatcher{connected: true}
 	profiles := &fakeProfileLookup{profile: &db.Profile{EngineType: db.ProfileEngineLlamaCPP}}
-	svc := NewService(profiles, instances, &fakeAdapterRegistry{}, dispatch, &fakeAuditRecorder{}, &fakeAlertRaiser{}, testLogger())
+	svc := NewService(profiles, &fakeNodeLookup{}, instances, &fakeAdapterRegistry{}, dispatch, &fakeAuditRecorder{}, &fakeAlertRaiser{}, testLogger())
 
 	svc.ReconcileNode(context.Background(), "node-1")
 
@@ -1145,7 +1239,7 @@ func TestService_ReconcileNode_NoRecordedPort_SendsNone(t *testing.T) {
 func TestService_ReconcileNode_NoneRunning_NoDispatch(t *testing.T) {
 	instances := &fakeInstanceStore{runningByNodeResult: nil}
 	dispatch := &fakeDispatcher{connected: true}
-	svc := NewService(&fakeProfileLookup{}, instances, &fakeAdapterRegistry{}, dispatch, &fakeAuditRecorder{}, &fakeAlertRaiser{}, testLogger())
+	svc := NewService(&fakeProfileLookup{}, &fakeNodeLookup{}, instances, &fakeAdapterRegistry{}, dispatch, &fakeAuditRecorder{}, &fakeAlertRaiser{}, testLogger())
 
 	svc.ReconcileNode(context.Background(), "node-1")
 
@@ -1157,7 +1251,7 @@ func TestService_ReconcileNode_NoneRunning_NoDispatch(t *testing.T) {
 func TestService_ReconcileNode_ListError_NoDispatch(t *testing.T) {
 	instances := &fakeInstanceStore{runningByNodeErr: errors.New("database unreachable")}
 	dispatch := &fakeDispatcher{connected: true}
-	svc := NewService(&fakeProfileLookup{}, instances, &fakeAdapterRegistry{}, dispatch, &fakeAuditRecorder{}, &fakeAlertRaiser{}, testLogger())
+	svc := NewService(&fakeProfileLookup{}, &fakeNodeLookup{}, instances, &fakeAdapterRegistry{}, dispatch, &fakeAuditRecorder{}, &fakeAlertRaiser{}, testLogger())
 
 	svc.ReconcileNode(context.Background(), "node-1")
 
@@ -1172,7 +1266,7 @@ func TestService_ReconcileNode_DispatchFailure_ContinuesToNextInstance(t *testin
 		{ID: "instance-2", Status: db.RunningInstanceStatusRunning},
 	}}
 	dispatch := &fakeDispatcher{connected: true, sendErr: errors.New("connection reset")}
-	svc := NewService(&fakeProfileLookup{}, instances, &fakeAdapterRegistry{}, dispatch, &fakeAuditRecorder{}, &fakeAlertRaiser{}, testLogger())
+	svc := NewService(&fakeProfileLookup{}, &fakeNodeLookup{}, instances, &fakeAdapterRegistry{}, dispatch, &fakeAuditRecorder{}, &fakeAlertRaiser{}, testLogger())
 
 	// Must not panic or stop early despite every Send failing.
 	svc.ReconcileNode(context.Background(), "node-1")
@@ -1190,7 +1284,7 @@ func contains(ss []string, s string) bool {
 func TestService_ListInstances(t *testing.T) {
 	want := []*db.RunningInstance{{ID: "instance-1"}, {ID: "instance-2"}}
 	instances := &fakeInstanceStore{listResult: want}
-	svc := NewService(&fakeProfileLookup{}, instances, &fakeAdapterRegistry{}, &fakeDispatcher{}, &fakeAuditRecorder{}, &fakeAlertRaiser{}, testLogger())
+	svc := NewService(&fakeProfileLookup{}, &fakeNodeLookup{}, instances, &fakeAdapterRegistry{}, &fakeDispatcher{}, &fakeAuditRecorder{}, &fakeAlertRaiser{}, testLogger())
 
 	got, err := svc.ListInstances(context.Background())
 	if err != nil {
@@ -1203,7 +1297,7 @@ func TestService_ListInstances(t *testing.T) {
 
 func TestService_ListInstances_StoreError(t *testing.T) {
 	instances := &fakeInstanceStore{listErr: errors.New("database unreachable")}
-	svc := NewService(&fakeProfileLookup{}, instances, &fakeAdapterRegistry{}, &fakeDispatcher{}, &fakeAuditRecorder{}, &fakeAlertRaiser{}, testLogger())
+	svc := NewService(&fakeProfileLookup{}, &fakeNodeLookup{}, instances, &fakeAdapterRegistry{}, &fakeDispatcher{}, &fakeAuditRecorder{}, &fakeAlertRaiser{}, testLogger())
 
 	if _, err := svc.ListInstances(context.Background()); err == nil {
 		t.Fatal("ListInstances() succeeded despite a store failure")
@@ -1323,7 +1417,7 @@ func TestService_LoadInstance_LogsWhenServedModelNameParamIsIgnored(t *testing.T
 	profile := testProfile()
 	profile.Name = "my-profile"
 	profile.EngineParams = json.RawMessage(`{"max_model_len":4096,"served_model_name":"old-name"}`)
-	svc := NewService(&fakeProfileLookup{profile: profile}, &fakeInstanceStore{nextID: "instance-1"}, &fakeAdapterRegistry{adapter: &recordingAdapter{}}, &fakeDispatcher{connected: true}, &fakeAuditRecorder{}, &fakeAlertRaiser{}, log.New(&buf, "", 0))
+	svc := NewService(&fakeProfileLookup{profile: profile}, &fakeNodeLookup{}, &fakeInstanceStore{nextID: "instance-1"}, &fakeAdapterRegistry{adapter: &recordingAdapter{}}, &fakeDispatcher{connected: true}, &fakeAuditRecorder{}, &fakeAlertRaiser{}, log.New(&buf, "", 0))
 
 	if _, err := svc.LoadInstance(context.Background(), rbac.Actor{Tier: db.TierDeveloper, UserID: "dev-1"}, LoadParams{ProfileID: "profile-1"}); err != nil {
 		t.Fatalf("LoadInstance() error: %v", err)
@@ -1335,7 +1429,7 @@ func TestService_LoadInstance_LogsWhenServedModelNameParamIsIgnored(t *testing.T
 	// And no noise when the key is absent.
 	buf.Reset()
 	profile.EngineParams = json.RawMessage(`{"max_model_len":4096}`)
-	svc2 := NewService(&fakeProfileLookup{profile: profile}, &fakeInstanceStore{nextID: "instance-2"}, &fakeAdapterRegistry{adapter: &recordingAdapter{}}, &fakeDispatcher{connected: true}, &fakeAuditRecorder{}, &fakeAlertRaiser{}, log.New(&buf, "", 0))
+	svc2 := NewService(&fakeProfileLookup{profile: profile}, &fakeNodeLookup{}, &fakeInstanceStore{nextID: "instance-2"}, &fakeAdapterRegistry{adapter: &recordingAdapter{}}, &fakeDispatcher{connected: true}, &fakeAuditRecorder{}, &fakeAlertRaiser{}, log.New(&buf, "", 0))
 	if _, err := svc2.LoadInstance(context.Background(), rbac.Actor{Tier: db.TierDeveloper, UserID: "dev-1"}, LoadParams{ProfileID: "profile-1"}); err != nil {
 		t.Fatal(err)
 	}

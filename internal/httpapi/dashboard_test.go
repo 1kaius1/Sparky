@@ -63,6 +63,14 @@ type fakeNodeRegistrar struct {
 	setDefaultCalls []string
 	setCommentErr   error
 	setCommentCalls []string
+
+	setMemoryReservedErr   error
+	setMemoryReservedCalls []setMemoryReservedCall
+}
+
+type setMemoryReservedCall struct {
+	nodeID string
+	gb     float64
 }
 
 type registerCall struct {
@@ -109,6 +117,11 @@ func (f *fakeNodeRegistrar) SetDefaultTransferInterface(_ context.Context, _ rba
 func (f *fakeNodeRegistrar) SetComment(_ context.Context, _ rbac.Actor, nodeID, comment string) error {
 	f.setCommentCalls = append(f.setCommentCalls, nodeID+"|"+comment)
 	return f.setCommentErr
+}
+
+func (f *fakeNodeRegistrar) SetMemoryReservedGB(_ context.Context, _ rbac.Actor, nodeID string, gb float64) error {
+	f.setMemoryReservedCalls = append(f.setMemoryReservedCalls, setMemoryReservedCall{nodeID, gb})
+	return f.setMemoryReservedErr
 }
 
 // fakeProfileLister implements profileLister for tests.
@@ -2484,6 +2497,36 @@ func TestHandleRegisterNode_DockerGPURuntimeBackend(t *testing.T) {
 	params := registrar.calls[0].params
 	if params.RuntimeBackend != db.RuntimeBackendPodman {
 		t.Errorf("RuntimeBackend = %v, want podman", params.RuntimeBackend)
+	}
+}
+
+func TestHandleRegisterNode_IsUnifiedMemory(t *testing.T) {
+	viewer := newFakeUserLister()
+	viewer.byID["admin-1"] = &db.User{ID: "admin-1", Tier: db.TierAdmin}
+	registrar := &fakeNodeRegistrar{node: &db.Node{Name: "spark-1"}, bearerToken: "token"}
+	api := newTestDashboardAPIWithRegistrar(t, &fakeNodeLister{}, registrar, &fakeProfileLister{}, &fakeInstanceLister{}, &fakeTransferLister{}, viewer, &fakeAuditLister{}, &fakeUserRoster{}, &fakeUserElevator{}, &fakeSettingsViewer{}, &fakeMetricsLister{})
+
+	// An unchecked checkbox submits nothing at all - the handler must
+	// treat its absence as false, not fail to parse.
+	req := newAuthenticatedFormRequest(t, "/nodes/register", "admin-1", registerNodeForm(nil))
+	rec := httptest.NewRecorder()
+	api.Router().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d (body: %s)", rec.Code, http.StatusOK, rec.Body.String())
+	}
+	if registrar.calls[0].params.IsUnifiedMemory {
+		t.Error("IsUnifiedMemory = true, want false when the checkbox is unchecked")
+	}
+
+	form := registerNodeForm(url.Values{"is_unified_memory": {"on"}})
+	req = newAuthenticatedFormRequest(t, "/nodes/register", "admin-1", form)
+	rec = httptest.NewRecorder()
+	api.Router().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d (body: %s)", rec.Code, http.StatusOK, rec.Body.String())
+	}
+	if len(registrar.calls) != 2 || !registrar.calls[1].params.IsUnifiedMemory {
+		t.Error("IsUnifiedMemory = false, want true when the checkbox is checked")
 	}
 }
 

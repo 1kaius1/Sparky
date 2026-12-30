@@ -47,17 +47,28 @@ const (
 // Node mirrors the nodes table - see SCHEMA.md Nodes. FabricGroupID is
 // deliberately absent - see migrations/000005_create_nodes.up.sql.
 type Node struct {
-	ID              string
-	Name            string
-	Hostname        string
-	IPAddress       string
-	RuntimeBackend  RuntimeBackend
-	GPUMemoryGB     float64
-	CPUMemoryGB     float64
-	AgentStatus     AgentStatus
-	LastHeartbeatAt *time.Time
-	RegisteredBy    *string
-	RegisteredAt    time.Time
+	ID             string
+	Name           string
+	Hostname       string
+	IPAddress      string
+	RuntimeBackend RuntimeBackend
+	GPUMemoryGB    float64
+	CPUMemoryGB    float64
+	// IsUnifiedMemory is true when GPUMemoryGB/CPUMemoryGB describe the
+	// same physical pool (a Spark or similar device) - see
+	// migrations/000051_add_node_unified_memory and SCHEMA.md Nodes. A
+	// hardware fact set at registration; there is no edit path for it.
+	IsUnifiedMemory bool
+	// MemoryReservedGB is only meaningful when IsUnifiedMemory is true -
+	// how much of the shared pool a container launch must leave for other
+	// GPU-using applications on the node. Unlike IsUnifiedMemory, this is
+	// an operational tuning knob and is editable after registration (see
+	// Service.SetMemoryReservedGB).
+	MemoryReservedGB float64
+	AgentStatus      AgentStatus
+	LastHeartbeatAt  *time.Time
+	RegisteredBy     *string
+	RegisteredAt     time.Time
 	// SSHPublicKey is this node's own peer-transfer client identity,
 	// generated locally by `sparky-agent setup` and reported at connect
 	// time - nil until an upgraded agent has connected at least once. The
@@ -101,14 +112,14 @@ func NewNodeRepository(pool *pgxpool.Pool) *NodeRepository {
 }
 
 const nodeColumns = `id, name, hostname, ip_address, runtime_backend,
-	gpu_memory_gb, cpu_memory_gb, agent_status, last_heartbeat_at, registered_by, registered_at,
+	gpu_memory_gb, cpu_memory_gb, is_unified_memory, memory_reserved_gb, agent_status, last_heartbeat_at, registered_by, registered_at,
 	ssh_public_key, ssh_host_public_key, default_transfer_interface,
 	comment, comment_updated_by, comment_updated_at`
 
 func scanNode(row pgx.Row) (*Node, error) {
 	var n Node
 	err := row.Scan(&n.ID, &n.Name, &n.Hostname, &n.IPAddress, &n.RuntimeBackend,
-		&n.GPUMemoryGB, &n.CPUMemoryGB, &n.AgentStatus, &n.LastHeartbeatAt, &n.RegisteredBy, &n.RegisteredAt,
+		&n.GPUMemoryGB, &n.CPUMemoryGB, &n.IsUnifiedMemory, &n.MemoryReservedGB, &n.AgentStatus, &n.LastHeartbeatAt, &n.RegisteredBy, &n.RegisteredAt,
 		&n.SSHPublicKey, &n.SSHHostPublicKey, &n.DefaultTransferInterface,
 		&n.Comment, &n.CommentUpdatedBy, &n.CommentUpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -126,13 +137,16 @@ func scanNode(row pgx.Row) (*Node, error) {
 // (internal/auth.HashNodeToken) - this package never sees the plaintext
 // token, same as it never sees a plaintext password. It is deliberately
 // excluded from nodeColumns/Node, so it never flows out through FindByID
-// or List.
-func (r *NodeRepository) Create(ctx context.Context, name, hostname, ipAddress string, runtimeBackend RuntimeBackend, gpuMemoryGB, cpuMemoryGB float64, registeredBy *string, bearerTokenHash string) (*Node, error) {
+// or List. memory_reserved_gb is not a Create parameter - it starts at its
+// column default (0) and is only ever set afterward via
+// SetMemoryReservedGB, since the right value depends on real workload
+// behavior an operator only learns once the node is in use.
+func (r *NodeRepository) Create(ctx context.Context, name, hostname, ipAddress string, runtimeBackend RuntimeBackend, gpuMemoryGB, cpuMemoryGB float64, isUnifiedMemory bool, registeredBy *string, bearerTokenHash string) (*Node, error) {
 	row := r.pool.QueryRow(ctx,
-		`INSERT INTO nodes (name, hostname, ip_address, runtime_backend, gpu_memory_gb, cpu_memory_gb, registered_by, bearer_token_hash)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+		`INSERT INTO nodes (name, hostname, ip_address, runtime_backend, gpu_memory_gb, cpu_memory_gb, is_unified_memory, registered_by, bearer_token_hash)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 		 RETURNING `+nodeColumns,
-		name, hostname, ipAddress, runtimeBackend, gpuMemoryGB, cpuMemoryGB, registeredBy, bearerTokenHash)
+		name, hostname, ipAddress, runtimeBackend, gpuMemoryGB, cpuMemoryGB, isUnifiedMemory, registeredBy, bearerTokenHash)
 
 	n, err := scanNode(row)
 	if err != nil {
@@ -165,7 +179,7 @@ func (r *NodeRepository) FindCredentialByName(ctx context.Context, name string) 
 
 	var c NodeCredential
 	err := row.Scan(&c.Node.ID, &c.Node.Name, &c.Node.Hostname, &c.Node.IPAddress, &c.Node.RuntimeBackend,
-		&c.Node.GPUMemoryGB, &c.Node.CPUMemoryGB, &c.Node.AgentStatus, &c.Node.LastHeartbeatAt, &c.Node.RegisteredBy, &c.Node.RegisteredAt,
+		&c.Node.GPUMemoryGB, &c.Node.CPUMemoryGB, &c.Node.IsUnifiedMemory, &c.Node.MemoryReservedGB, &c.Node.AgentStatus, &c.Node.LastHeartbeatAt, &c.Node.RegisteredBy, &c.Node.RegisteredAt,
 		&c.Node.SSHPublicKey, &c.Node.SSHHostPublicKey, &c.Node.DefaultTransferInterface,
 		&c.Node.Comment, &c.Node.CommentUpdatedBy, &c.Node.CommentUpdatedAt,
 		&c.BearerTokenHash)
@@ -268,6 +282,20 @@ func (r *NodeRepository) SetComment(ctx context.Context, nodeID string, comment,
 		comment, updatedBy, updatedAt, nodeID)
 	if err != nil {
 		return fmt.Errorf("set comment for node %s: %w", nodeID, err)
+	}
+	return nil
+}
+
+// SetMemoryReservedGB records how much of a unified-memory node's shared
+// pool a container launch must leave for other GPU-using applications -
+// see SCHEMA.md Nodes' memory_reserved_gb. Validation (non-negative, only
+// on a unified-memory node, below the node's own GPU memory total) is the
+// service layer's job (internal/nodes.Service.SetMemoryReservedGB), not
+// this repository's.
+func (r *NodeRepository) SetMemoryReservedGB(ctx context.Context, nodeID string, gb float64) error {
+	_, err := r.pool.Exec(ctx, `UPDATE nodes SET memory_reserved_gb = $1 WHERE id = $2`, gb, nodeID)
+	if err != nil {
+		return fmt.Errorf("set memory_reserved_gb for node %s: %w", nodeID, err)
 	}
 	return nil
 }

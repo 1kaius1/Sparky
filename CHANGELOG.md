@@ -373,6 +373,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   next edit and save only**: `extra_args` can no longer repeat a flag that
   now has its own typed key. No database or `SCHEMA.md` change.
   `VERSION` bumped to `0.2.25`.
+- Nodes: a node can now be registered as unified-memory (GPU and system
+  memory are the same physical pool, e.g. a Spark) and, once registered,
+  given a memory reservation on its Edit page - how much of that shared
+  pool a container launch must leave for other GPU-using applications on
+  the node (managing those applications stays a separate concern). A
+  profile's container `memory_gb` above the amount left after the
+  reservation is refused, both when the profile is saved and again at
+  launch (the reservation can change in between); a profile that never
+  sets `memory_gb` at all is capped to the remaining amount automatically,
+  rather than left uncapped. Containers (Docker/Podman) backend only - a
+  bare-metal unified-memory node gets no real enforcement, since nothing
+  in this codebase can cap a plain process's memory. The Metrics page's
+  GPU-memory and system-memory charts now label a unified-memory node's
+  series "(unified)" in both panels, since they are the same pool, not two
+  independent ones, and a unified-memory node with a reservation draws a
+  dashed reference line on both panels at the amount left after it.
+  `is_unified_memory`/`memory_reserved_gb` added to Nodes (migration
+  `000051`). Audited: `set_node_memory_reservation`. `VERSION` bumped to
+  `0.2.26`.
 
 ### Fixed
 - Agent: a bare-metal engine's output is now a durable, rotating file

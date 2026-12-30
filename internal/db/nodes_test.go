@@ -18,7 +18,7 @@ func TestNodeRepository_Create_DockerGPU(t *testing.T) {
 	admin := createTestUser(t, users, fmt.Sprintf("S-1-TEST-%s", t.Name()))
 
 	n, err := nodes.Create(ctx, fmt.Sprintf("node-%s", t.Name()), "gpu-host.local", "10.0.0.5",
-		RuntimeBackendPodman, 24, 64, &admin.ID, "test-bearer-token-hash")
+		RuntimeBackendPodman, 24, 64, false, &admin.ID, "test-bearer-token-hash")
 	if err != nil {
 		t.Fatalf("Create() error: %v", err)
 	}
@@ -66,7 +66,7 @@ func TestNodeRepository_Create_BareMetal(t *testing.T) {
 	// single-GPU workstation already using that GPU for its own host
 	// session) - see PLANNING.md's Decisions Log.
 	n, err := nodes.Create(ctx, fmt.Sprintf("node-%s", t.Name()), "spark-1.local", "10.0.0.6",
-		RuntimeBackendBareMetal, 128, 128, nil, "test-bearer-token-hash")
+		RuntimeBackendBareMetal, 128, 128, false, nil, "test-bearer-token-hash")
 	if err != nil {
 		t.Fatalf("Create() error: %v", err)
 	}
@@ -88,7 +88,7 @@ func TestNodeRepository_FindByID(t *testing.T) {
 	ctx := context.Background()
 
 	created, err := nodes.Create(ctx, fmt.Sprintf("node-%s", t.Name()), "spark-3.local", "10.0.0.9",
-		RuntimeBackendBareMetal, 128, 128, nil, "test-bearer-token-hash")
+		RuntimeBackendBareMetal, 128, 128, false, nil, "test-bearer-token-hash")
 	if err != nil {
 		t.Fatalf("Create() error: %v", err)
 	}
@@ -123,7 +123,7 @@ func TestNodeRepository_List(t *testing.T) {
 	nameA := fmt.Sprintf("node-a-%s", t.Name())
 	nameB := fmt.Sprintf("node-b-%s", t.Name())
 
-	a, err := nodes.Create(ctx, nameA, "host-a.local", "10.0.1.1", RuntimeBackendBareMetal, 128, 128, nil, "test-bearer-token-hash")
+	a, err := nodes.Create(ctx, nameA, "host-a.local", "10.0.1.1", RuntimeBackendBareMetal, 128, 128, false, nil, "test-bearer-token-hash")
 	if err != nil {
 		t.Fatalf("Create() error: %v", err)
 	}
@@ -131,7 +131,7 @@ func TestNodeRepository_List(t *testing.T) {
 		_, _ = pool.Exec(context.Background(), `DELETE FROM nodes WHERE id = $1`, a.ID)
 	})
 
-	b, err := nodes.Create(ctx, nameB, "host-b.local", "10.0.1.2", RuntimeBackendBareMetal, 128, 128, nil, "test-bearer-token-hash")
+	b, err := nodes.Create(ctx, nameB, "host-b.local", "10.0.1.2", RuntimeBackendBareMetal, 128, 128, false, nil, "test-bearer-token-hash")
 	if err != nil {
 		t.Fatalf("Create() error: %v", err)
 	}
@@ -164,7 +164,7 @@ func TestNodeRepository_FindCredentialByName(t *testing.T) {
 	ctx := context.Background()
 
 	name := fmt.Sprintf("node-%s", t.Name())
-	created, err := nodes.Create(ctx, name, "spark-4.local", "10.0.0.10", RuntimeBackendBareMetal, 128, 128, nil, "cred-test-hash")
+	created, err := nodes.Create(ctx, name, "spark-4.local", "10.0.0.10", RuntimeBackendBareMetal, 128, 128, false, nil, "cred-test-hash")
 	if err != nil {
 		t.Fatalf("Create() error: %v", err)
 	}
@@ -200,7 +200,7 @@ func TestNodeRepository_SetAgentStatus(t *testing.T) {
 	ctx := context.Background()
 
 	created, err := nodes.Create(ctx, fmt.Sprintf("node-%s", t.Name()), "spark-5.local", "10.0.0.11",
-		RuntimeBackendBareMetal, 128, 128, nil, "test-bearer-token-hash")
+		RuntimeBackendBareMetal, 128, 128, false, nil, "test-bearer-token-hash")
 	if err != nil {
 		t.Fatalf("Create() error: %v", err)
 	}
@@ -250,7 +250,7 @@ func TestNodeRepository_Create_SSHFieldsNilByDefault(t *testing.T) {
 	// yet - both are only populated once an upgraded agent connects and
 	// reports them (a later PR).
 	n, err := nodes.Create(ctx, fmt.Sprintf("node-%s", t.Name()), "spark-6.local", "10.0.0.12",
-		RuntimeBackendBareMetal, 128, 128, nil, "test-bearer-token-hash")
+		RuntimeBackendBareMetal, 128, 128, false, nil, "test-bearer-token-hash")
 	if err != nil {
 		t.Fatalf("Create() error: %v", err)
 	}
@@ -275,7 +275,7 @@ func TestNodeRepository_UpdateSSHIdentity(t *testing.T) {
 	ctx := context.Background()
 
 	created, err := nodes.Create(ctx, fmt.Sprintf("node-%s", t.Name()), "spark-7.local", "10.0.0.13",
-		RuntimeBackendBareMetal, 128, 128, nil, "test-bearer-token-hash")
+		RuntimeBackendBareMetal, 128, 128, false, nil, "test-bearer-token-hash")
 	if err != nil {
 		t.Fatalf("Create() error: %v", err)
 	}
@@ -321,7 +321,7 @@ func TestNodeRepository_SetDefaultTransferInterface(t *testing.T) {
 	ctx := context.Background()
 
 	created, err := nodes.Create(ctx, fmt.Sprintf("node-%s", t.Name()), "spark-8.local", "10.0.0.14",
-		RuntimeBackendBareMetal, 128, 128, nil, "test-bearer-token-hash")
+		RuntimeBackendBareMetal, 128, 128, false, nil, "test-bearer-token-hash")
 	if err != nil {
 		t.Fatalf("Create() error: %v", err)
 	}
@@ -363,7 +363,7 @@ func TestNodeRepository_SetComment(t *testing.T) {
 	admin := createTestUser(t, users, fmt.Sprintf("S-1-TEST-%s", t.Name()))
 
 	created, err := nodes.Create(ctx, fmt.Sprintf("node-%s", t.Name()), "spark-9.local", "10.0.0.15",
-		RuntimeBackendBareMetal, 128, 128, nil, "test-bearer-token-hash")
+		RuntimeBackendBareMetal, 128, 128, false, nil, "test-bearer-token-hash")
 	if err != nil {
 		t.Fatalf("Create() error: %v", err)
 	}

@@ -26,7 +26,7 @@
       <td>{{.Hostname}}</td>
       <td>{{.RuntimeBackend}}</td>
       <td><span class="status status-{{.AgentStatus}}">{{.AgentStatus}}</span></td>
-      <td>{{.GPUMemoryGB}} GB</td>
+      <td>{{.GPUMemoryGB}} GB{{if .IsUnifiedMemory}} (unified){{end}}</td>
       <td>{{.CPUMemoryGB}} GB</td>
       <td>{{.Comment}}</td>
       {{if or $.Data.CanEdit $.Data.CanEditComment}}

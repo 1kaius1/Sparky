@@ -58,6 +58,20 @@
       {{end}}
     </select>
   </p>
+
+  <h2>Memory reservation</h2>
+  <p><small>Only applies to a unified-memory node (GPU and system memory are
+  the same physical pool). How much of that pool a container launch must
+  leave for other GPU-using applications on this node - managing those
+  applications is a separate concern. A profile's container memory limit
+  left unset is capped to whatever remains; set above that cap is
+  refused.</small>{{if not .Data.IsUnifiedMemory}} <small>This node is not
+  registered as unified-memory, so a non-zero value here is refused.</small>{{end}}</p>
+  <p>
+    <label for="memory_reserved_gb">Reserved memory (GB)</label><br>
+    <input type="text" id="memory_reserved_gb" name="memory_reserved_gb" value="{{.Data.MemoryReservedGB}}">
+  </p>
+
   <p><button type="submit">Save</button></p>
 </form>
 {{end}}

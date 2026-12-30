@@ -47,7 +47,7 @@ func deadAlertService(prevHealth db.InstanceHealthStatus, startedBy *string) (*S
 	}}
 	raiser := &fakeAlertRaiser{}
 	profiles := &fakeProfileLookup{profile: &db.Profile{ID: "profile-1", Name: "Qwen3-8B"}}
-	svc := NewService(profiles, instances, &fakeAdapterRegistry{}, &fakeDispatcher{}, &fakeAuditRecorder{}, raiser, testLogger())
+	svc := NewService(profiles, &fakeNodeLookup{}, instances, &fakeAdapterRegistry{}, &fakeDispatcher{}, &fakeAuditRecorder{}, raiser, testLogger())
 	return svc, instances, raiser
 }
 
